@@ -188,7 +188,9 @@ def pair_group(
     left_old: list[dict[str, Any]] = []
     for old in sorted(before, key=tie_key):
         target = aligned_line(blocks.get(old["file"], []), int(old["line"]))
-        match = next((new for new in free_new if target is not None and new["line"] == target), None)
+        match = next(
+            (new for new in free_new if target is not None and new["line"] == target), None
+        )
         if match is None:
             left_old.append(old)
         else:

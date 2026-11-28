@@ -70,7 +70,11 @@ def test_D1_a_missing_end_line_falls_back_to_the_start_line_only() -> None:
 
 def twin(line: int, ordinal: int, path: str = "0", **extra: Any) -> dict[str, Any]:
     return row(
-        line, id="m" + str(ordinal) + "@" + str(line), ordinal=ordinal, ast_path=((path, 0),), **extra
+        line,
+        id="m" + str(ordinal) + "@" + str(line),
+        ordinal=ordinal,
+        ast_path=((path, 0),),
+        **extra,
     )
 
 
@@ -136,13 +140,13 @@ def test_E1_real_generator_rows_for_an_inserted_twin_statement_are_all_explained
     import difflib
 
     before = 'def f(log):\n    log("x")\n    value = 1\n    log("x")\n    return value\n'
-    after = 'def f(log):\n    log("x")\n    log("x")\n    value = 1\n    log("x")\n    return value\n'
+    after = (
+        'def f(log):\n    log("x")\n    log("x")\n    value = 1\n    log("x")\n    return value\n'
+    )
     old_rows = fingerprints.mutation_rows(FILE, before)
     new_rows = fingerprints.mutation_rows(FILE, after)
     matcher = difflib.SequenceMatcher(a=before.splitlines(), b=after.splitlines(), autojunk=False)
-    blocks = {
-        FILE: [(a, c, b - a) for tag, a, b, c, _ in matcher.get_opcodes() if tag == "equal"]
-    }
+    blocks = {FILE: [(a, c, b - a) for tag, a, b, c, _ in matcher.get_opcodes() if tag == "equal"]}
     changed_new: set[int] = set()
     for tag, _a, _b, c, d in matcher.get_opcodes():
         if tag != "equal":
@@ -153,7 +157,9 @@ def test_E1_real_generator_rows_for_an_inserted_twin_statement_are_all_explained
         groups_old.setdefault(item["fingerprint"], []).append(item)
     for item in new_rows:
         groups_new.setdefault(item["fingerprint"], []).append(item)
-    twin_groups = [key for key in groups_new if len(groups_new[key]) > 1 or len(groups_old.get(key, ())) > 1]
+    twin_groups = [
+        key for key in groups_new if len(groups_new[key]) > 1 or len(groups_old.get(key, ())) > 1
+    ]
     assert twin_groups
     for key in twin_groups:
         for old, new in fingerprints.pair_group(groups_old.get(key, []), groups_new[key], blocks):

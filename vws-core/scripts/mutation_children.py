@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,11 @@ SPLIT_PATH = "config/mutation-shards.json"
 ADDED_PATH = "config/mutation-added-ids.json"
 # SHA-256 of ADDED_PATH: the Boss-approved NEW IDs whose source function has several
 # original owners. Any other NEW ID in such a function still fails closed.
-ADDED_SHA256 = "233e865e37fa831bf62a0db328c8c53b647c2a23a247dbaac12e3d7bd4b424c4"
+ADDED_SHA256 = "99cff80d3ba5c79b6f81d18297013a163a58054a13d6eee34f8cbaae9cf8c73b"
+NEW_FUNCTIONS_PATH = "config/mutation-new-functions.json"
+# SHA-256 of NEW_FUNCTIONS_PATH: owner, reason, provenance commit and explicit child placement for every
+# NEW ID whose source function did not exist at the baseline (no original owner). Set by the regeneration.
+NEW_FUNCTIONS_SHA256 = "4e0c5f4c82fe02cb9aa042243a8553fa81a1a991ad2942b882439b27436e417f"
 
 
 def source_parents(root: Path) -> list[dict[str, Any]]:
@@ -82,6 +87,55 @@ def new_owner(key: str, candidates: set[str], approved: frozenset[str]) -> str:
     return min(candidates, key=owner_order)
 
 
+def new_function_owner(key: str, placed: dict[str, tuple[str, str]]) -> str:
+    """Owner of an ownerless NEW ID: only the hash-pinned new-function manifest can name one."""
+    require(key in placed, "NEW mutation source-function owner")
+    return placed[key][0]
+
+
+def require_manifest_equals(placed: set[str], ownerless: set[str]) -> None:
+    require(placed == ownerless, "new-function manifest differs from ownerless NEW IDs")
+
+
+def new_function_placement(root: Path) -> dict[str, tuple[str, str]]:
+    """ID -> (owner parent, child) for every manifest ID; every field is validated, fail closed."""
+    raw = (root / NEW_FUNCTIONS_PATH).read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == NEW_FUNCTIONS_SHA256, "new-function manifest hash")
+    data = json.loads(raw)
+    require(
+        data["schema_version"] == 1 and data["base_commit"] == BASE_COMMIT,
+        "new-function manifest format",
+    )
+    counts = child_counts(root)
+    entries: list[dict[str, Any]] = data["entries"]
+    names = [entry["source_function"] for entry in entries]
+    require(names == sorted(set(names)), "new-function manifest entry order")
+    placed: dict[str, tuple[str, str]] = {}
+    for entry in entries:
+        owner, function = entry["owner"], entry["source_function"]
+        require(owner in counts, "new-function manifest owner")
+        require(
+            isinstance(entry["reason"], str)
+            and bool(entry["reason"].strip())
+            and re.fullmatch(r"[0-9a-f]{40}", str(entry["commit"])) is not None,
+            "new-function manifest reason or commit",
+        )
+        valid = {owner + "-" + str(index) for index in range(1, counts[owner] + 1)}
+        for chunk in entry["placement"]:
+            require(chunk["child"] in valid, "new-function manifest child is not the owner's")
+            ids: list[str] = chunk["ids"]
+            require(
+                bool(ids)
+                and ids == sorted(set(ids))
+                and all(source_function(key) == function for key in ids),
+                "new-function manifest ids",
+            )
+            for key in ids:
+                require(key not in placed, "new-function manifest placed twice")
+                placed[key] = (owner, chunk["child"])
+    return placed
+
+
 def owned_mutants(root: Path) -> dict[str, list[tuple[str, int, str]]]:
     parents = source_parents(root)
     owners = {key: parent["shard"] for parent in parents for key in parent["ids"]}
@@ -93,7 +147,9 @@ def owned_mutants(root: Path) -> dict[str, list[tuple[str, int, str]]]:
         {row["old_id"] for row in mapping if row["old_id"]} == set(owners), "map original owners"
     )
     approved = approved_additions(root)
+    placed = new_function_placement(root)
     shared: set[str] = set()
+    ownerless: set[str] = set()
     result: dict[str, list[tuple[str, int, str]]] = defaultdict(list)
     for appearance, row in enumerate(mapping):
         if not row["new_id"]:
@@ -102,11 +158,16 @@ def owned_mutants(root: Path) -> dict[str, list[tuple[str, int, str]]]:
             owner = owners[row["old_id"]]
         else:
             candidates = functions[source_function(row["new_id"])]
-            owner = new_owner(row["new_id"], candidates, approved)
+            if candidates:
+                owner = new_owner(row["new_id"], candidates, approved)
+            else:
+                ownerless.add(row["new_id"])
+                owner = new_function_owner(row["new_id"], placed)
             if len(candidates) > 1:
                 shared.add(row["new_id"])
         result[owner].append((row["fingerprint"], appearance, row["new_id"]))
     require(shared == approved, "approved added-ID list differs from shared-owner NEW IDs")
+    require_manifest_equals(set(placed), ownerless)
     return dict(result)
 
 
@@ -115,10 +176,13 @@ def build_split(root: Path) -> dict[str, Any]:
     counts = child_counts(root)
     owned = owned_mutants(root)
     approved = approved_additions(root)
+    placed = new_function_placement(root)
     children: list[dict[str, Any]] = []
     for parent in parents:
         owner = parent["shard"]
-        values = sorted(row for row in owned[owner] if row[2] not in approved)
+        values = sorted(
+            row for row in owned[owner] if row[2] not in approved and row[2] not in placed
+        )
         size = counts[owner]
         require(len(values) >= size, "nonempty child jobs")
         groups = [[row[2] for row in values[index::size]] for index in range(size)]
@@ -132,6 +196,9 @@ def build_split(root: Path) -> dict[str, Any]:
             ]
             require(bool(holders), "NEW mutation source-function owner")
             groups[holders[0]].append(key)
+        # A new-function ID goes to the child the manifest names; it never re-stripes existing IDs.
+        for key in sorted(key for key, (named, _) in placed.items() if named == owner):
+            groups[int(placed[key][1].rsplit("-", 1)[1]) - 1].append(key)
         for index in range(size):
             ids = sorted(groups[index])
             children.append(

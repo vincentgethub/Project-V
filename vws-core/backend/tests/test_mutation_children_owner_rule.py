@@ -1,6 +1,5 @@
 """OPS-06: owner rule for NEW mutation IDs in functions with several original owners."""
 
-import importlib
 import json
 import shutil
 from pathlib import Path
@@ -8,9 +7,10 @@ from pathlib import Path
 import pytest
 
 from backend.core.errors import DataIntegrityError
+from scripts import mutation_children as children
+from scripts.mutation_inventory import EXPECTED_TOTAL
 
 ROOT = Path(__file__).resolve().parents[2]
-children = importlib.import_module("scripts.mutation_children")
 
 
 def test_OPS_06_new_id_with_one_owner_joins_it() -> None:
@@ -53,6 +53,9 @@ def test_OPS_06_added_id_list_is_hash_pinned(tmp_path: Path, tamper: str) -> Non
 
 def test_OPS_06_added_ids_join_the_lowest_owning_child_and_move_no_existing_id() -> None:
     approved = children.approved_additions(ROOT)
+    placed = children.new_function_placement(
+        ROOT
+    )  # placed by the new-function manifest, not striped
     owned = children.owned_mutants(ROOT)
     counts = children.child_counts(ROOT)
     split = children.build_split(ROOT)
@@ -74,14 +77,16 @@ def test_OPS_06_added_ids_join_the_lowest_owning_child_and_move_no_existing_id()
         assert holders[key] == min(owning, key=order)
     # Existing IDs keep the unmodified stripe: the additions never shift them.
     for owner, rows in owned.items():
-        values = sorted(row for row in rows if row[2] not in approved)
+        values = sorted(row for row in rows if row[2] not in approved and row[2] not in placed)
         size = counts[owner]
         for index in range(size):
             child = next(row for row in split["shards"] if row["shard"] == f"{owner}-{index + 1}")
-            existing = sorted(key for key in child["ids"] if key not in approved)
+            existing = sorted(
+                key for key in child["ids"] if key not in approved and key not in placed
+            )
             assert existing == sorted(row[2] for row in values[index::size])
     keys = [key for row in split["shards"] for key in row["ids"]]
-    assert len(keys) == len(set(keys)) == children.EXPECTED_TOTAL
+    assert len(keys) == len(set(keys)) == EXPECTED_TOTAL
 
 
 def test_OPS_06_split_without_the_added_list_fails_closed(tmp_path: Path) -> None:
