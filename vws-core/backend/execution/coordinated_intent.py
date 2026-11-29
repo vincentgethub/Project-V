@@ -307,13 +307,19 @@ class InventoryClient:
         return result
 
 
+def _created_at_text(value: object) -> str:
+    """The created_at value is read as text before restoring its production SQL type."""
+    if not isinstance(value, str):
+        raise IntentRefusal("FIX_G_QUIESCENCE_UNVERIFIED")
+    return value
+
+
 def _utc_row(cursor: sqlite3.Cursor, values: tuple[object, ...]) -> sqlite3.Row:
     """Restore only declared ledger created_at metadata using its production SQL type."""
     row = list(values)
     for index, description in enumerate(cursor.description):
         if description[0] == "created_at" and isinstance(row[index], str):
-            value = row[index]
-            assert isinstance(value, str)
+            value = _created_at_text(row[index])
             row[index] = StoredUTCDateTime().process_result_value(
                 datetime.fromisoformat(value), dialect()
             )
