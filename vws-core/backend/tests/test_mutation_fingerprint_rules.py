@@ -165,3 +165,37 @@ def test_E1_real_generator_rows_for_an_inserted_twin_statement_are_all_explained
         for old, new in fingerprints.pair_group(groups_old.get(key, []), groups_new[key], blocks):
             if old is None and new is not None:
                 fingerprints.require_explained_by_edit(new, changed_new)
+
+
+# ---- D1 on GONE rows: a span check only, never a remap ----
+
+
+def test_D1_gone_row_with_a_fully_unchanged_old_span_is_still_rejected() -> None:
+    gone = row(871, 873, id="gone-unchanged")
+    with pytest.raises(DataIntegrityError, match="unchanged line"):
+        fingerprints.classify_pair(gone, None, changed_old={500, 874}, changed_new={871, 872, 873})
+
+
+def test_D1_gone_row_with_an_edited_old_span_stays_gone_and_is_never_new_or_matched() -> None:
+    gone = row(871, 873, id="gone-edited")
+    # even when the new side edited the very same line numbers and a same-line new row exists
+    assert (
+        fingerprints.classify_pair(gone, None, changed_old={872}, changed_new={871, 872, 873})
+        == "GONE"
+    )
+    twin_on_same_lines = row(871, 873, id="new-same-lines")
+    blocks = {FILE: [(0, 0, 870), (873, 873, 50)]}  # old 871-873 edited, new 871-873 edited
+    pairs = fingerprints.pair_group([gone], [], blocks)
+    assert pairs == [(gone, None)]
+    assert all(new is not twin_on_same_lines for _, new in pairs)
+
+
+def test_D1_new_row_is_judged_on_the_new_side_and_matched_rows_need_no_edit() -> None:
+    new = row(912, 916, id="n")
+    assert fingerprints.classify_pair(None, new, changed_old=set(), changed_new={913}) == "NEW"
+    with pytest.raises(DataIntegrityError, match="unchanged line"):
+        fingerprints.classify_pair(None, new, changed_old={913}, changed_new=set())
+    assert (
+        fingerprints.classify_pair(row(1), row(9), changed_old=set(), changed_new=set())
+        == "MATCHED"
+    )

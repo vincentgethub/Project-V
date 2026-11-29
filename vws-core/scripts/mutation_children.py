@@ -20,6 +20,10 @@ ADDED_PATH = "config/mutation-added-ids.json"
 # SHA-256 of ADDED_PATH: the Boss-approved NEW IDs whose source function has several
 # original owners. Any other NEW ID in such a function still fails closed.
 ADDED_SHA256 = "99cff80d3ba5c79b6f81d18297013a163a58054a13d6eee34f8cbaae9cf8c73b"
+ADDED_PLACEMENT_PATH = "config/mutation-added-placement.json"
+# SHA-256 of ADDED_PLACEMENT_PATH: explicit child placement of the approved shared-owner IDs (same
+# manifest form as the new-function manifest). The owner rule above is unchanged; only placement is.
+ADDED_PLACEMENT_SHA256 = "bd5e6b3c360b484be7ceee03c2af51b955b8c26a5080e709d8a865c6ebc4e700"
 NEW_FUNCTIONS_PATH = "config/mutation-new-functions.json"
 # SHA-256 of NEW_FUNCTIONS_PATH: owner, reason, provenance commit and explicit child placement for every
 # NEW ID whose source function did not exist at the baseline (no original owner). Set by the regeneration.
@@ -97,43 +101,68 @@ def require_manifest_equals(placed: set[str], ownerless: set[str]) -> None:
     require(placed == ownerless, "new-function manifest differs from ownerless NEW IDs")
 
 
-def new_function_placement(root: Path) -> dict[str, tuple[str, str]]:
-    """ID -> (owner parent, child) for every manifest ID; every field is validated, fail closed."""
-    raw = (root / NEW_FUNCTIONS_PATH).read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == NEW_FUNCTIONS_SHA256, "new-function manifest hash")
+def read_manifest(
+    root: Path, path: str, pin: str, label: str, owner_from_entry: bool
+) -> dict[str, tuple[str, str]]:
+    """ID -> (owner parent, child) from a hash-pinned manifest; every field is validated, fail closed.
+
+    The owner is the entry's owner (new functions) or the parent of the named child (added IDs).
+    A child must belong to its owner and its owner must cover the ID's source file.
+    """
+    raw = (root / path).read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == pin, label + " hash")
     data = json.loads(raw)
-    require(
-        data["schema_version"] == 1 and data["base_commit"] == BASE_COMMIT,
-        "new-function manifest format",
-    )
+    require(data["schema_version"] == 1 and data["base_commit"] == BASE_COMMIT, label + " format")
     counts = child_counts(root)
+    covered = {row["shard"]: set(row["paths"]) for row in source_parents(root)}
     entries: list[dict[str, Any]] = data["entries"]
     names = [entry["source_function"] for entry in entries]
-    require(names == sorted(set(names)), "new-function manifest entry order")
+    require(names == sorted(set(names)), label + " entry order")
     placed: dict[str, tuple[str, str]] = {}
     for entry in entries:
-        owner, function = entry["owner"], entry["source_function"]
-        require(owner in counts, "new-function manifest owner")
+        function = entry["source_function"]
         require(
             isinstance(entry["reason"], str)
             and bool(entry["reason"].strip())
             and re.fullmatch(r"[0-9a-f]{40}", str(entry["commit"])) is not None,
-            "new-function manifest reason or commit",
+            label + " reason or commit",
         )
-        valid = {owner + "-" + str(index) for index in range(1, counts[owner] + 1)}
+        source_file = function.split(".x", 1)[0].replace(".", "/") + ".py"
         for chunk in entry["placement"]:
-            require(chunk["child"] in valid, "new-function manifest child is not the owner's")
+            child = chunk["child"]
+            owner = entry["owner"] if owner_from_entry else child.rsplit("-", 1)[0]
+            require(owner in counts, label + " owner")
+            valid = {owner + "-" + str(index) for index in range(1, counts[owner] + 1)}
+            require(child in valid, label + " child is not the owner's")
+            require(source_file in covered[owner], label + " owner does not cover the source file")
             ids: list[str] = chunk["ids"]
             require(
                 bool(ids)
                 and ids == sorted(set(ids))
                 and all(source_function(key) == function for key in ids),
-                "new-function manifest ids",
+                label + " ids",
             )
             for key in ids:
-                require(key not in placed, "new-function manifest placed twice")
-                placed[key] = (owner, chunk["child"])
+                require(key not in placed, label + " placed twice")
+                placed[key] = (owner, child)
     return placed
+
+
+def new_function_placement(root: Path) -> dict[str, tuple[str, str]]:
+    return read_manifest(
+        root, NEW_FUNCTIONS_PATH, NEW_FUNCTIONS_SHA256, "new-function manifest", True
+    )
+
+
+def added_id_placement(root: Path) -> dict[str, tuple[str, str]]:
+    return read_manifest(
+        root, ADDED_PLACEMENT_PATH, ADDED_PLACEMENT_SHA256, "added-ID placement manifest", False
+    )
+
+
+def require_stripe_exclusion(excluded: set[str], named: set[str]) -> None:
+    """The IDs kept out of the stripe must be exactly the IDs the manifests place, no more, no fewer."""
+    require(excluded == named, "stripe exclusion differs from manifest set")
 
 
 def owned_mutants(root: Path) -> dict[str, list[tuple[str, int, str]]]:
@@ -148,6 +177,8 @@ def owned_mutants(root: Path) -> dict[str, list[tuple[str, int, str]]]:
     )
     approved = approved_additions(root)
     placed = new_function_placement(root)
+    added = added_id_placement(root)
+    require(set(added) == set(approved), "approved added-ID list differs from placement manifest")
     shared: set[str] = set()
     ownerless: set[str] = set()
     result: dict[str, list[tuple[str, int, str]]] = defaultdict(list)
@@ -159,7 +190,9 @@ def owned_mutants(root: Path) -> dict[str, list[tuple[str, int, str]]]:
         else:
             candidates = functions[source_function(row["new_id"])]
             if candidates:
-                owner = new_owner(row["new_id"], candidates, approved)
+                owner = new_owner(row["new_id"], candidates, approved)  # rule: must be approved
+                if len(candidates) > 1:
+                    owner = added[row["new_id"]][0]  # placement: the manifest's explicit owner
             else:
                 ownerless.add(row["new_id"])
                 owner = new_function_owner(row["new_id"], placed)
@@ -175,30 +208,26 @@ def build_split(root: Path) -> dict[str, Any]:
     parents = source_parents(root)
     counts = child_counts(root)
     owned = owned_mutants(root)
-    approved = approved_additions(root)
-    placed = new_function_placement(root)
+    explicit = {**new_function_placement(root), **added_id_placement(root)}
+    require(
+        len(explicit) == len(new_function_placement(root)) + len(added_id_placement(root)),
+        "manifest ID placed by both manifests",
+    )
     children: list[dict[str, Any]] = []
     for parent in parents:
         owner = parent["shard"]
-        values = sorted(
-            row for row in owned[owner] if row[2] not in approved and row[2] not in placed
-        )
+        # Stripe everything except the manifest IDs; the exclusion is checked below to equal them exactly.
+        values = sorted(row for row in owned[owner] if row[2] not in explicit)
         size = counts[owner]
         require(len(values) >= size, "nonempty child jobs")
         groups = [[row[2] for row in values[index::size]] for index in range(size)]
-        # An approved addition never re-stripes existing IDs: it joins the lowest-numbered
-        # child that already holds an ID of its source function.
-        for key in sorted(row[2] for row in owned[owner] if row[2] in approved):
-            holders = [
-                index
-                for index, group in enumerate(groups)
-                if any(source_function(other) == source_function(key) for other in group)
-            ]
-            require(bool(holders), "NEW mutation source-function owner")
-            groups[holders[0]].append(key)
-        # A new-function ID goes to the child the manifest names; it never re-stripes existing IDs.
-        for key in sorted(key for key, (named, _) in placed.items() if named == owner):
-            groups[int(placed[key][1].rsplit("-", 1)[1]) - 1].append(key)
+        require_stripe_exclusion(
+            {row[2] for row in owned[owner]} - {row[2] for row in values},
+            {key for key, (named, _) in explicit.items() if named == owner},
+        )
+        # A manifest ID goes to the child the manifest names; it never re-stripes existing IDs.
+        for key in sorted(key for key, (named, _) in explicit.items() if named == owner):
+            groups[int(explicit[key][1].rsplit("-", 1)[1]) - 1].append(key)
         for index in range(size):
             ids = sorted(groups[index])
             children.append(

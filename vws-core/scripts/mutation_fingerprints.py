@@ -156,6 +156,28 @@ def require_explained_by_edit(record: dict[str, Any], changed: set[int]) -> None
     )
 
 
+def classify_pair(
+    old: dict[str, Any] | None,
+    new: dict[str, Any] | None,
+    changed_old: set[int],
+    changed_new: set[int],
+) -> str:
+    """MATCHED, NEW or GONE. NEW is judged on the new side's edits and GONE on the old side's.
+
+    The span check only decides whether the identity is explained by an edit; a GONE row is
+    never remapped to a NEW or MATCHED identity.
+    """
+    if old is not None and new is not None:
+        return "MATCHED"
+    if new is not None:
+        require_explained_by_edit(new, changed_new)
+        return "NEW"
+    if old is None:
+        raise DataIntegrityError("OPS-06 fingerprint: empty pair")
+    require_explained_by_edit(old, changed_old)
+    return "GONE"
+
+
 def tie_key(record: dict[str, Any]) -> tuple[Any, ...]:
     """Deterministic order among otherwise identical rows: function, AST path, then ordinal."""
     return (record["function"], record.get("ast_path", ()), record.get("ordinal", 0))
@@ -286,9 +308,9 @@ def generate_map(root: Path, baseline: Path) -> tuple[bytes, dict[str, Any]]:
             )
             if old is None or new is None:
                 record = dict(new or old or {})
-                record["bucket"] = "NEW" if new else "GONE"
-                changed = changed_new if new else changed_old
-                require_explained_by_edit(record, changed[record["file"]])
+                record["bucket"] = classify_pair(
+                    old, new, changed_old[record["file"]], changed_new[record["file"]]
+                )
                 record["diff_hunk"] = hunks[record["file"]]
                 unmatched.append(record)
     counts = {

@@ -1,0 +1,246 @@
+{
+  "schema_version": 1,
+  "base_commit": "5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
+  "entries": [
+    {
+      "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1__init__",
+      "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
+      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "placement": [
+        {
+          "child": "executor-b-6-3",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1__init____mutmut_141",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1__init____mutmut_142",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1__init____mutmut_143"
+          ]
+        },
+        {
+          "child": "executor-b-7-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1__init____mutmut_144"
+          ]
+        }
+      ]
+    },
+    {
+      "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_cancel_and_poll",
+      "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
+      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "placement": [
+        {
+          "child": "executor-b-6-3",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_cancel_and_poll__mutmut_3"
+          ]
+        },
+        {
+          "child": "executor-b-7-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_cancel_and_poll__mutmut_29"
+          ]
+        }
+      ]
+    },
+    {
+      "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup",
+      "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
+      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "placement": [
+        {
+          "child": "executor-b-1-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup__mutmut_2",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup__mutmut_5"
+          ]
+        },
+        {
+          "child": "executor-b-6-3",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup__mutmut_1",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup__mutmut_4"
+          ]
+        },
+        {
+          "child": "executor-b-7-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup__mutmut_3"
+          ]
+        }
+      ]
+    },
+    {
+      "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome",
+      "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
+      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "placement": [
+        {
+          "child": "executor-a-7-3",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_19",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_23",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_27",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_31",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_35"
+          ]
+        },
+        {
+          "child": "executor-b-1-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_22",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_26",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_30",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_34"
+          ]
+        },
+        {
+          "child": "executor-b-6-3",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_21",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_25",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_29",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_33"
+          ]
+        },
+        {
+          "child": "executor-b-7-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_20",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_24",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_28",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_32"
+          ]
+        }
+      ]
+    },
+    {
+      "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_read_bound",
+      "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
+      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "placement": [
+        {
+          "child": "executor-b-7-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_read_bound__mutmut_6"
+          ]
+        }
+      ]
+    },
+    {
+      "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit",
+      "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
+      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "placement": [
+        {
+          "child": "executor-a-7-3",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_12",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_22",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_36",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_43",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_50",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_57",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_73",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_81"
+          ]
+        },
+        {
+          "child": "executor-b-1-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_11",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_17",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_35",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_42",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_49",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_56",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_72",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_80"
+          ]
+        },
+        {
+          "child": "executor-b-1-3",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_16",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_33",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_40",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_47",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_54",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_70",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_78"
+          ]
+        },
+        {
+          "child": "executor-b-2-8",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_86"
+          ]
+        },
+        {
+          "child": "executor-b-2-13",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_85"
+          ]
+        },
+        {
+          "child": "executor-b-3-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_13",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_23",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_37",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_44",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_51",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_58",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_74",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_82"
+          ]
+        },
+        {
+          "child": "executor-b-3-3",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_68",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_76",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_84"
+          ]
+        },
+        {
+          "child": "executor-b-5-1",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_34",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_41",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_48",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_55",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_71",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_79"
+          ]
+        },
+        {
+          "child": "executor-b-6-3",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_10",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_15",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_32",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_39",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_46",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_53",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_69",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_77",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_87"
+          ]
+        },
+        {
+          "child": "executor-b-7-2",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_14",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_31",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_38",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_45",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_52",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_59",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_75",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_83"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -60,21 +60,13 @@ def test_OPS_06_added_ids_join_the_lowest_owning_child_and_move_no_existing_id()
     counts = children.child_counts(ROOT)
     split = children.build_split(ROOT)
 
-    def order(shard: str) -> list[object]:
-        return [int(part) if part.isdigit() else part for part in shard.split("-")]
-
     holders = {key: row["shard"] for row in split["shards"] for key in row["ids"]}
+    # Placement of the approved IDs is explicit (config/mutation-added-placement.json); the owner
+    # rule still decides which IDs are approved (checked above) and is unchanged.
+    explicit = children.added_id_placement(ROOT)
+    assert set(explicit) == set(approved)
     for key in approved:
-        function = children.source_function(key)
-        owning = [
-            row["shard"]
-            for row in split["shards"]
-            if any(
-                children.source_function(other) == function and other not in approved
-                for other in row["ids"]
-            )
-        ]
-        assert holders[key] == min(owning, key=order)
+        assert holders[key] == explicit[key][1]
     # Existing IDs keep the unmodified stripe: the additions never shift them.
     for owner, rows in owned.items():
         values = sorted(row for row in rows if row[2] not in approved and row[2] not in placed)
