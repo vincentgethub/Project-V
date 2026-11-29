@@ -9,7 +9,7 @@ import pytest
 
 from backend.core.errors import DataIntegrityError
 from scripts import mutation_children as children
-from scripts.mutation_fingerprints import BASE_COMMIT
+from scripts.mutation_fingerprints import BASE_COMMIT_URL
 from scripts.mutation_inventory import EXPECTED_TOTAL
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +23,7 @@ def manifest(**override: Any) -> dict[str, Any]:
         "source_function": SOURCE,
         "owner": "executor-b-2",
         "reason": "function introduced after the baseline; owner chosen by measured shard headroom",
-        "commit": "c" * 40,
+        "commit_url": "https://github.com/vincentgethub/Project-V/commit/" + "c" * 40,
         "placement": [
             {"child": "executor-b-2-20", "ids": ids[:2]},
             {"child": "executor-b-2-18", "ids": ids[2:]},
@@ -32,7 +32,7 @@ def manifest(**override: Any) -> dict[str, Any]:
     entry.update(override)
     return {
         "schema_version": 1,
-        "base_commit": BASE_COMMIT,
+        "base_commit_url": BASE_COMMIT_URL,
         "entries": [entry],
     }
 
@@ -41,7 +41,9 @@ def write(tmp_path: Path, data: dict[str, Any], monkeypatch: pytest.MonkeyPatch)
     (tmp_path / "config").mkdir(exist_ok=True)
     raw = (json.dumps(data, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
     (tmp_path / children.NEW_FUNCTIONS_PATH).write_bytes(raw)
-    monkeypatch.setattr(children, "NEW_FUNCTIONS_SHA256", hashlib.sha256(raw).hexdigest())
+    monkeypatch.setattr(
+        children, "NEW_FUNCTIONS_SHA256", "sha256:" + hashlib.sha256(raw).hexdigest()
+    )
     for name in ("mutation-parent-jobs.json", "mutation-child-counts.json"):
         (tmp_path / "config" / name).write_bytes((ROOT / "config" / name).read_bytes())
     return tmp_path
@@ -85,7 +87,7 @@ def test_OPS_06_new_function_manifest_is_hash_pinned(tmp_path: Path, tamper: str
     "bad",
     [
         {"owner": "no-such-parent"},
-        {"commit": "not-a-sha"},
+        {"commit_url": "not-a-url"},
         {"reason": ""},
         {
             "placement": [{"child": "executor-a-1-1", "ids": [SOURCE + "__mutmut_1"]}]

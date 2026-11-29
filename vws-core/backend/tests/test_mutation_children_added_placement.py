@@ -9,7 +9,7 @@ import pytest
 
 from backend.core.errors import DataIntegrityError
 from scripts import mutation_children as children
-from scripts.mutation_fingerprints import BASE_COMMIT
+from scripts.mutation_fingerprints import BASE_COMMIT_URL
 from scripts.mutation_inventory import EXPECTED_TOTAL
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,21 +21,23 @@ def manifest(**override: Any) -> dict[str, Any]:
     entry = {
         "source_function": SOURCE,
         "reason": "approved shared-owner IDs placed by measured shard headroom",
-        "commit": "c" * 40,
+        "commit_url": "https://github.com/vincentgethub/Project-V/commit/" + "c" * 40,
         "placement": [
             {"child": "executor-b-3-2", "ids": ids[:2]},
             {"child": "executor-b-1-2", "ids": ids[2:]},
         ],
     }
     entry.update(override)
-    return {"schema_version": 1, "base_commit": BASE_COMMIT, "entries": [entry]}
+    return {"schema_version": 1, "base_commit_url": BASE_COMMIT_URL, "entries": [entry]}
 
 
 def write(tmp_path: Path, data: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "config").mkdir(exist_ok=True)
     raw = (json.dumps(data, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
     (tmp_path / children.ADDED_PLACEMENT_PATH).write_bytes(raw)
-    monkeypatch.setattr(children, "ADDED_PLACEMENT_SHA256", hashlib.sha256(raw).hexdigest())
+    monkeypatch.setattr(
+        children, "ADDED_PLACEMENT_SHA256", "sha256:" + hashlib.sha256(raw).hexdigest()
+    )
     for name in ("mutation-parent-jobs.json", "mutation-child-counts.json"):
         (tmp_path / "config" / name).write_bytes((ROOT / "config" / name).read_bytes())
     return tmp_path
@@ -72,7 +74,7 @@ def test_OPS_06_added_placement_manifest_is_hash_pinned(tmp_path: Path, tamper: 
 @pytest.mark.parametrize(
     "bad",
     [
-        {"commit": "not-a-sha"},
+        {"commit_url": "not-a-url"},
         {"reason": ""},
         {"placement": [{"child": "executor-b-2-99", "ids": [SOURCE + "__mutmut_1"]}]},
         {"placement": [{"child": "no-such-parent-1", "ids": [SOURCE + "__mutmut_1"]}]},

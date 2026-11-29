@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "base_commit": "5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
+  "base_commit_url": "https://github.com/vincentgethub/Project-V/commit/5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
   "reason": "pilot-pool rows whose fingerprint sits on several current IDs lose their exception; those current IDs (not already NEW) need fresh kill evidence",
   "ids": [
     "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_155",

@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "base_commit": "5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
+  "base_commit_url": "https://github.com/vincentgethub/Project-V/commit/5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
   "entries": [
     {
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1__init__",
       "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-b-6-3",
@@ -26,7 +26,7 @@
     {
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_cancel_and_poll",
       "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-b-6-3",
@@ -45,7 +45,7 @@
     {
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup",
       "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-b-1-2",
@@ -72,7 +72,7 @@
     {
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome",
       "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-a-7-3",
@@ -116,7 +116,7 @@
     {
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_read_bound",
       "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-b-7-2",
@@ -129,7 +129,7 @@
     {
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit",
       "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-a-7-3",

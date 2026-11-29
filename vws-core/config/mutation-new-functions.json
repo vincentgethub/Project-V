@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "base_commit": "5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
+  "base_commit_url": "https://github.com/vincentgethub/Project-V/commit/5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
   "entries": [
     {
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit",
       "owner": "executor-b-2",
       "reason": "introduced by Fix A (c90621d); no baseline owner; executor-b-2 is the only executor parent whose 21 children all finished under 108 minutes in both reference runs; children chosen by lowest observed minutes at 1.5 min/ID, projected <= 110 of 120 minutes",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-b-2-3",
@@ -104,7 +104,7 @@
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof",
       "owner": "executor-b-2",
       "reason": "introduced by Fix A (c90621d); no baseline owner; executor-b-2 is the only executor parent whose 21 children all finished under 108 minutes in both reference runs; children chosen by lowest observed minutes at 1.5 min/ID, projected <= 110 of 120 minutes",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-b-2-3",
@@ -218,7 +218,7 @@
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup_after_attempt",
       "owner": "executor-b-2",
       "reason": "introduced by Fix A (c90621d); no baseline owner; executor-b-2 is the only executor parent whose 21 children all finished under 108 minutes in both reference runs; children chosen by lowest observed minutes at 1.5 min/ID, projected <= 110 of 120 minutes",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-b-2-3",
@@ -300,7 +300,7 @@
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport",
       "owner": "executor-b-2",
       "reason": "introduced by Fix A (c90621d); no baseline owner; executor-b-2 is the only executor parent whose 21 children all finished under 108 minutes in both reference runs; children chosen by lowest observed minutes at 1.5 min/ID, projected <= 110 of 120 minutes",
-      "commit": "c90621d9ae12ebae0e9b6c90015654254567199f",
+      "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
           "child": "executor-b-2-1",

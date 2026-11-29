@@ -20,13 +20,13 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from scripts.mutation_fingerprints import BASE_COMMIT, mutation_rows, read_map
+from scripts.mutation_fingerprints import BASE_COMMIT_URL, mutation_rows, read_map
 from scripts.mutation_inventory import Shard, load_shards, require
 
 CHUNKS_PATH = "config/mutation-c1-chunks.json"
 EXTRA_PATH = "config/mutation-c1-extra-ids.json"
 # SHA-256 of EXTRA_PATH: the pilot-pool IDs that lost their exception (reviewed, never edited by hand).
-EXTRA_SHA256 = "4f432646644f28f2e0870f346eb3e0cf960e4f70bba35ccc05dc00e2d121e00b"
+EXTRA_SHA256 = "sha256:dcfc03684f8b43294c9bc6572c93c236eb55973ad1eb18e7b4a38675a3a69b57"
 RESULTS = "build/mutation-results"
 # Measured: the slowest executor children in runs 44306742137 and 44234757576 needed about 1.9 to 1.95
 # minutes per assigned ID including job setup (lower bounds: those jobs hit the 120 minute limit).
@@ -46,12 +46,12 @@ def native_number(key: str) -> int:
 
 def extra_ids(root: Path) -> frozenset[str]:
     raw = (root / EXTRA_PATH).read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == EXTRA_SHA256, "C1 extra-ID list hash")
+    require("sha256:" + hashlib.sha256(raw).hexdigest() == EXTRA_SHA256, "C1 extra-ID list hash")
     data = json.loads(raw)
     ids: list[str] = data["ids"]
     require(
         data["schema_version"] == 1
-        and data["base_commit"] == BASE_COMMIT
+        and data["base_commit_url"] == BASE_COMMIT_URL
         and ids == sorted(set(ids))
         and all("__mutmut_" in key for key in ids),
         "C1 extra-ID list format",
@@ -106,7 +106,7 @@ def plan(root: Path) -> dict[str, Any]:
             )
     return {
         "schema_version": 1,
-        "base_commit": BASE_COMMIT,
+        "base_commit_url": BASE_COMMIT_URL,
         "minutes_per_id": MINUTES_PER_ID,
         "limit_minutes": LIMIT_MINUTES,
         "new_rows": len(new),

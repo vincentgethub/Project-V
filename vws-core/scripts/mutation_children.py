@@ -10,24 +10,25 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from scripts.mutation_fingerprints import BASE_COMMIT, read_map, require
+from scripts.mutation_fingerprints import BASE_COMMIT, BASE_COMMIT_URL, read_map, require
 from scripts.mutation_inventory import EXPECTED_TOTAL
 
 PARENTS_PATH = "config/mutation-parent-jobs.json"
 COUNTS_PATH = "config/mutation-child-counts.json"
 SPLIT_PATH = "config/mutation-shards.json"
 ADDED_PATH = "config/mutation-added-ids.json"
-# SHA-256 of ADDED_PATH: the Boss-approved NEW IDs whose source function has several
+COMMIT_URL = r"https://github\.com/vincentgethub/Project-V/commit/[0-9a-f]{40}"
+# SHA-256 (sha256: form, like the other repository pins) of ADDED_PATH: the Boss-approved NEW IDs whose source function has several
 # original owners. Any other NEW ID in such a function still fails closed.
-ADDED_SHA256 = "99cff80d3ba5c79b6f81d18297013a163a58054a13d6eee34f8cbaae9cf8c73b"
+ADDED_SHA256 = "sha256:39292fdded4e9346490be757f70470df6c9772cb295b18e4915deb803a0dff23"
 ADDED_PLACEMENT_PATH = "config/mutation-added-placement.json"
 # SHA-256 of ADDED_PLACEMENT_PATH: explicit child placement of the approved shared-owner IDs (same
 # manifest form as the new-function manifest). The owner rule above is unchanged; only placement is.
-ADDED_PLACEMENT_SHA256 = "bd5e6b3c360b484be7ceee03c2af51b955b8c26a5080e709d8a865c6ebc4e700"
+ADDED_PLACEMENT_SHA256 = "sha256:a789c1196a475590601eee1bc8249771503dc949599d8f6ecfdfadf67facef8e"
 NEW_FUNCTIONS_PATH = "config/mutation-new-functions.json"
 # SHA-256 of NEW_FUNCTIONS_PATH: owner, reason, provenance commit and explicit child placement for every
 # NEW ID whose source function did not exist at the baseline (no original owner). Set by the regeneration.
-NEW_FUNCTIONS_SHA256 = "4e0c5f4c82fe02cb9aa042243a8553fa81a1a991ad2942b882439b27436e417f"
+NEW_FUNCTIONS_SHA256 = "sha256:1aea4e470ef1ef65837af0c43c88cb477e954847f33c4f5afdf48a5573c7d872"
 
 
 def source_parents(root: Path) -> list[dict[str, Any]]:
@@ -58,12 +59,14 @@ def child_counts(root: Path) -> dict[str, int]:
 
 def approved_additions(root: Path) -> frozenset[str]:
     raw = (root / ADDED_PATH).read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == ADDED_SHA256, "approved added-ID list hash")
+    require(
+        "sha256:" + hashlib.sha256(raw).hexdigest() == ADDED_SHA256, "approved added-ID list hash"
+    )
     data = json.loads(raw)
     ids: list[str] = data["ids"]
     require(
         data["schema_version"] == 1
-        and data["base_commit"] == BASE_COMMIT
+        and data["base_commit_url"] == BASE_COMMIT_URL
         and all(isinstance(key, str) and "__mutmut_" in key for key in ids)
         and ids == sorted(set(ids)),
         "approved added-ID list format",
@@ -110,9 +113,12 @@ def read_manifest(
     A child must belong to its owner and its owner must cover the ID's source file.
     """
     raw = (root / path).read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == pin, label + " hash")
+    require("sha256:" + hashlib.sha256(raw).hexdigest() == pin, label + " hash")
     data = json.loads(raw)
-    require(data["schema_version"] == 1 and data["base_commit"] == BASE_COMMIT, label + " format")
+    require(
+        data["schema_version"] == 1 and data["base_commit_url"] == BASE_COMMIT_URL,
+        label + " format",
+    )
     counts = child_counts(root)
     covered = {row["shard"]: set(row["paths"]) for row in source_parents(root)}
     entries: list[dict[str, Any]] = data["entries"]
@@ -124,7 +130,7 @@ def read_manifest(
         require(
             isinstance(entry["reason"], str)
             and bool(entry["reason"].strip())
-            and re.fullmatch(r"[0-9a-f]{40}", str(entry["commit"])) is not None,
+            and re.fullmatch(COMMIT_URL, str(entry["commit_url"])) is not None,
             label + " reason or commit",
         )
         source_file = function.split(".x", 1)[0].replace(".", "/") + ".py"

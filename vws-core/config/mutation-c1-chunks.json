@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "base_commit": "5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
+  "base_commit_url": "https://github.com/vincentgethub/Project-V/commit/5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
   "minutes_per_id": 2.0,
   "limit_minutes": 100.0,
   "new_rows": 298,
