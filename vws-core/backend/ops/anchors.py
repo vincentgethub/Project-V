@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import hmac
 import json
 import os
+import stat
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -32,13 +35,70 @@ class LedgerAnchor(FrozenModel):
         return f"🔗 Ledger anchor · seq {self.seq} · {self.digest[:16]}"
 
 
+def _windows_long_name(path: Path) -> Path:
+    """Expand 8.3 short names with GetLongPathNameW, which never follows a link."""
+    if sys.platform != "win32":
+        raise OSError("long path names are Windows-only")
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.GetLongPathNameW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    api.GetLongPathNameW.restype = ctypes.c_uint32
+    size = 1024
+    while True:
+        buffer = ctypes.create_unicode_buffer(size)
+        needed = api.GetLongPathNameW(str(path), buffer, size)
+        if needed == 0:
+            raise OSError(ctypes.get_last_error(), "GetLongPathNameW failed")
+        if needed < size:
+            return Path(buffer.value)
+        size = needed + 1
+
+
+def _windows_attributes(path: Path) -> int:
+    """File attributes of the entry itself (a link is not followed)."""
+    if sys.platform != "win32":
+        raise OSError("file attributes are Windows-only")
+    return os.lstat(path).st_file_attributes
+
+
+def short_name_only(
+    parent: Path,
+    resolved: Path,
+    long_name: Callable[[Path], Path],
+    attributes: Callable[[Path], int],
+) -> bool:
+    """True only when the sole difference from the resolved path is an 8.3 spelling.
+
+    The long form of the given path (links are not followed) must equal the resolved path under
+    normcase, nothing may climb with "..", and no component may be a symlink, junction or any
+    other reparse point.
+    """
+    if ".." in parent.parts:
+        return False
+    if os.path.normcase(str(long_name(parent))) != os.path.normcase(str(resolved)):
+        return False
+    root = Path(parent.anchor)
+    for component in (parent, *parent.parents):
+        if component != root and attributes(component) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+    return True
+
+
+def _indirect(parent: Path) -> bool:
+    resolved = parent.resolve(strict=True)
+    if resolved == parent:
+        return False
+    if sys.platform != "win32":
+        return True
+    return not short_name_only(parent, resolved, _windows_long_name, _windows_attributes)
+
+
 def controlled_path(path: Path) -> Path:
     """SEC-12/SEC-42: reject links and indirect parent paths before local writes."""
     try:
         absolute = path.absolute()
         if protected_output_path(absolute.as_posix()):
             raise ValueError("runtime artifacts cannot overwrite source or settings")
-        if absolute.is_symlink() or absolute.parent.resolve(strict=True) != absolute.parent:
+        if absolute.is_symlink() or _indirect(absolute.parent):
             raise ValueError("indirect local path")
         if not absolute.name or any(ord(character) < 32 for character in absolute.name):
             raise ValueError("malformed anchor filename")
