@@ -141,3 +141,52 @@ def test_the_8_3_short_spelling_of_a_plain_directory_is_accepted_on_windows(tmp_
     short = Path(buffer.value)
     accepted = controlled_path(short / "anchors.json")
     assert accepted == short / "anchors.json"
+
+
+def symlinked_parent(tmp_path: Path) -> Path:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    return link
+
+
+def test_an_oserror_from_the_long_name_lookup_ends_in_the_same_sec_42_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = symlinked_parent(tmp_path)
+    resolved = link.resolve(strict=True)
+
+    def failing_long_name(_path: Path) -> Path:
+        raise OSError(2, "GetLongPathNameW failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "platform", "win32")
+        patched.setattr(anchors, "_windows_attributes", lambda _path: 0)
+        # Control: with a lookup that agrees, the strict branch is reached and accepts.
+        patched.setattr(anchors, "_windows_long_name", lambda _path: resolved)
+        assert controlled_path(link / "anchors.json") == link / "anchors.json"
+        patched.setattr(anchors, "_windows_long_name", failing_long_name)
+        with pytest.raises(DataIntegrityError, match=REFUSAL) as raised:
+            controlled_path(link / "anchors.json")
+    assert raised.value.__cause__ is None
+
+
+def test_an_oserror_from_lstat_ends_in_the_same_sec_42_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = symlinked_parent(tmp_path)
+    resolved = link.resolve(strict=True)
+
+    def failing_attributes(_path: Path) -> int:
+        raise OSError(5, "lstat failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "platform", "win32")
+        patched.setattr(anchors, "_windows_long_name", lambda _path: resolved)
+        patched.setattr(anchors, "_windows_attributes", lambda _path: 0)
+        assert controlled_path(link / "anchors.json") == link / "anchors.json"
+        patched.setattr(anchors, "_windows_attributes", failing_attributes)
+        with pytest.raises(DataIntegrityError, match=REFUSAL) as raised:
+            controlled_path(link / "anchors.json")
+    assert raised.value.__cause__ is None
