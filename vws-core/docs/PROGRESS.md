@@ -1,5 +1,5 @@
 # Project V progress
-Last updated: November 28, 2026 - mutation checks now cover the executor changes with every new mutant owned and placed
+Last updated: November 28, 2026 - mutation checks now place every new executor mutant and plan fresh kill evidence for them
 ## Where things stand
 Research, tickets, paper auto, account/tax reports and fake drills pass offline checks.
 Validation, split exits and readiness reporting pass offline checks.

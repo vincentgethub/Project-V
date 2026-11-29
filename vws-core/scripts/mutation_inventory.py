@@ -199,8 +199,11 @@ def build_manifest(root: Path, name: str) -> dict[str, Any]:
     shards = load_shards(path)
     generated = generate_inventory(root)
     inventory_hash = prove_partition(shards, generated)
-    require(name in {s.name for s in shards}, "unknown current job")
-    row = next(s for s in shards if s.name == name)
+    from scripts.mutation_c1 import chunk_shard
+
+    chunk = chunk_shard(root, name)  # an S2 kill-evidence chunk; None for the 135 normal children
+    require(chunk is not None or name in {s.name for s in shards}, "unknown current job")
+    row = chunk if chunk is not None else next(s for s in shards if s.name == name)
     generated_for_job = set().union(*(generated[p] for p in row.paths))
     patterns = [] if row.parent == "tax" else list(row.ids)
     require(

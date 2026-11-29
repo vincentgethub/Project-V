@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "base_commit": "5dc9af896d3fec6bc8e1b38eb2159641a740b27a",
+  "reason": "pilot-pool rows whose fingerprint sits on several current IDs lose their exception; those current IDs (not already NEW) need fresh kill evidence",
+  "ids": [
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_155",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_187",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_193",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_257",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_34",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_47",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_read_bound__mutmut_1",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_read_bound__mutmut_29",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_111",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_25",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_61",
+    "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_67"
+  ]
+}
