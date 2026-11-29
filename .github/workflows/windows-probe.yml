@@ -1,0 +1,85 @@
+name: DIAGNOSTIC PROBE - Windows temp path and slot tests (read-only, not acceptance)
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [windows-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: windows-latest probe (S0 temp path, LP23 alone, slots file)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: vws-core
+    steps:
+      - name: Keep LF line endings so tests that read repository files match Linux
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, same pin as ci.yml verify
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5, same pin as ci.yml verify
+        with:
+          python-version: '3.12'
+      - name: Install hashed dependencies and local source
+        run: |
+          python -m pip install --require-hashes --no-deps -r requirements-dev.lock
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
+      - name: S0 temp path facts (read-only print; no tracked file is touched)
+        if: ${{ always() }}
+        run: |
+          python - <<'PY'
+          import os, sys, tempfile
+          from pathlib import Path
+          tmp = tempfile.gettempdir()
+          print("tempfile.gettempdir():", tmp)
+          print("Path(tmp).resolve():", Path(tmp).resolve())
+          print("Path(tmp).resolve(strict=True) == Path(tmp):", Path(tmp).resolve(strict=True) == Path(tmp))
+          print("os.path.realpath(tmp):", os.path.realpath(tmp))
+          print("env TEMP:", os.environ.get("TEMP"))
+          print("env TMP:", os.environ.get("TMP"))
+          print("env TMPDIR:", os.environ.get("TMPDIR"))
+          print("has 8.3 marker '~' in gettempdir():", "~" in tmp)
+          import ctypes
+          buffer = ctypes.create_unicode_buffer(32768)
+          size = ctypes.windll.kernel32.GetLongPathNameW(tmp, buffer, 32768)
+          print("GetLongPathNameW(tmp):", buffer.value if size else "<failed>")
+          print("is_symlink(tmp):", Path(tmp).is_symlink())
+          from backend.core.errors import DataIntegrityError
+          from backend.ops.anchors import controlled_path
+          with tempfile.TemporaryDirectory(prefix="vws-probe-") as scratch:
+              parent = Path(scratch)
+              print("TemporaryDirectory:", scratch)
+              print("  resolve(strict=True) == parent:", parent.resolve(strict=True) == parent, "->", parent.resolve(strict=True))
+              try:
+                  controlled_path(parent / "copy.sqlite3")
+                  print("  controlled_path(scratch/copy.sqlite3): ACCEPTED")
+              except DataIntegrityError as error:
+                  print("  controlled_path(scratch/copy.sqlite3): REFUSED:", error)
+              resolved = Path(tempfile.gettempdir()).resolve()
+              with tempfile.TemporaryDirectory(prefix="vws-probe-", dir=resolved) as scratch2:
+                  try:
+                      controlled_path(Path(scratch2) / "copy.sqlite3")
+                      print("  controlled_path(resolved-base scratch): ACCEPTED", scratch2)
+                  except DataIntegrityError as error:
+                      print("  controlled_path(resolved-base scratch): REFUSED:", error)
+          PY
+          cat > "$RUNNER_TEMP/test_probe_basetemp.py" <<'PY'
+          def test_print_pytest_tmp_base(tmp_path_factory, tmp_path):
+              print("pytest getbasetemp():", tmp_path_factory.getbasetemp())
+              print("pytest tmp_path:", tmp_path)
+          PY
+          python -m pytest -q -s -p no:cacheprovider -c pyproject.toml --rootdir . "$RUNNER_TEMP/test_probe_basetemp.py"
+      - name: LP23 alone (-rs)
+        if: ${{ always() }}
+        run: python -m pytest -v -rs -p no:cacheprovider "backend/tests/test_linux_platform_slots.py::test_LP23_resolver_needs_all_eight_slots_and_leaks_none_when_one_is_held"
+      - name: Full test_linux_platform_slots.py in file order (-v -rs)
+        if: ${{ always() }}
+        run: python -m pytest -v -rs -p no:cacheprovider backend/tests/test_linux_platform_slots.py
+      - name: Leak hunt, read-only - linux platform and broker tests in default order (-v -rs)
+        if: ${{ always() }}
+        run: python -m pytest -v -rs -p no:cacheprovider backend/tests/test_broker_flag_os.py backend/tests/test_broker_coordination.py backend/tests/test_broker_coordination_private_dir.py backend/tests/test_broker_epoch_real_adapters.py backend/tests/test_broker_real_adapters.py backend/tests/test_broker_retain_guard.py backend/tests/test_linux_platform_contract.py backend/tests/test_linux_platform_exit_codes.py backend/tests/test_linux_platform_gates.py backend/tests/test_linux_platform_panic.py backend/tests/test_linux_platform_slots.py
