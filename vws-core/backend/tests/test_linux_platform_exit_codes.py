@@ -14,6 +14,7 @@ from backend.ops.quiescence import BrokerActor, Lease
 from backend.tests import test_panic_flag_roots as roots
 from backend.tests.broker_real_adapters import Adapters, RealBackedFlag
 from backend.tests.platform_expect import fresh_flag_state as fresh_flag_state
+from backend.tests.platform_expect import held_lock_bytes
 from backend.tests.test_broker_coordination import FakeSlots
 from backend.tests.test_broker_flag_os import child
 from backend.tests.test_panic_flag_create_failure import (
@@ -62,8 +63,8 @@ def test_LP25_start_exits_1_with_the_busy_message_while_another_process_holds_th
     assert code == 1
     assert captured.err == "Another Project V process holds the host lock\n"
     assert holder.returncode == 0 and not output and not errors
-    with backend_for(sys.platform).runtime_lock(data):
-        assert (data / "runtime.lock").read_bytes() == b"0"
+    with backend_for(sys.platform).runtime_lock(data) as lock:
+        assert held_lock_bytes(lock) == b"0"
 
 
 def test_LP34_unrecorded_panic_exits_1_on_the_real_flag_failure_of_the_running_platform(

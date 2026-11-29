@@ -12,7 +12,7 @@ from backend.ops import private_dir
 from backend.ops.private_dir import RuntimeDirError
 from backend.ops.process import ProcessLock
 from backend.ops.quiescence import BrokerCoordination
-from backend.tests.platform_expect import posix_uid
+from backend.tests.platform_expect import held_lock_bytes, posix_uid
 from backend.tests.test_security_cli import MemorySecrets, make_security_context
 from backend.tests.test_security_cli import no_native_keyring as no_native_keyring
 from vws import __main__ as cli
@@ -28,8 +28,8 @@ def mode(path: Path) -> int:
 
 
 def locked(directory: Path) -> None:
-    with ProcessLock(directory / "runtime.lock"):
-        assert (directory / "runtime.lock").read_bytes() == b"0"
+    with ProcessLock(directory / "runtime.lock") as lock:
+        assert held_lock_bytes(lock) == b"0"
 
 
 def test_group_readable_data_directory_is_refused_and_not_repaired(tmp_path: Path) -> None:
@@ -54,8 +54,8 @@ def test_other_lock_files_are_not_subject_to_the_host_directory_check(tmp_path: 
     other = tmp_path / "scratch"
     other.mkdir()
     other.chmod(0o755)
-    with ProcessLock(other / "other.lock"):
-        assert (other / "other.lock").read_bytes() == b"0"
+    with ProcessLock(other / "other.lock") as lock:
+        assert held_lock_bytes(lock) == b"0"
 
 
 def test_foreign_owner_and_network_filesystem_are_refused(

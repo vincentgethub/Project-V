@@ -10,6 +10,7 @@ from backend.ops.platform_primitives import backend_for, prepare_runtime_dir
 from backend.ops.process import ProcessBusyError
 from backend.ops.quiescence import BrokerCoordination, QuiescenceError
 from backend.tests.platform_expect import fresh_flag_state as fresh_flag_state
+from backend.tests.platform_expect import held_lock_bytes, unowned_mutex_handle
 from backend.tests.test_broker_flag_os import child
 
 HOLD = (
@@ -65,14 +66,28 @@ def test_LP21_other_slots_stay_independent(tmp_path: Path) -> None:
 
 def test_LP22_crash_without_cleanup_releases_the_slot_on_first_try(tmp_path: Path) -> None:
     directory = prepared(tmp_path).directory
+    slots = backend_for(sys.platform).slots(directory)
+    if sys.platform == "win32":
+        # A named mutex outlives a crashed owner only while another handle keeps the object alive;
+        # then it is granted as abandoned and never accepted as proof. The handle below is never
+        # owned by the test and is not tracked by the production lease bookkeeping.
+        close_probe = unowned_mutex_handle("Local\\ProjectV-broker-slot-5")
+        try:
+            survivor = hold(directory, "slot-5", CRASH)
+            assert first_line(survivor) == "HELD"
+            assert survivor.wait(timeout=30) == 1
+            with pytest.raises(QuiescenceError, match=r"^Abandoned broker mutex is unverified$"):
+                slots.acquire("slot-5")
+            again = slots.acquire("slot-5")
+            assert again is not None
+            again.release()
+        finally:
+            close_probe()
+    # No surviving handle: the kernel object is gone with its owner (Windows) or the flock is
+    # released (Linux), so the very first acquisition succeeds.
     process = hold(directory, "slot-5", CRASH)
     assert first_line(process) == "HELD"
     assert process.wait(timeout=30) == 1
-    slots = backend_for(sys.platform).slots(directory)
-    if sys.platform == "win32":
-        # A mutex abandoned by a crashed owner is granted but never accepted as proof.
-        with pytest.raises(QuiescenceError, match=r"^Abandoned broker mutex is unverified$"):
-            slots.acquire("slot-5")
     lease = slots.acquire("slot-5")
     assert lease is not None
     lease.release()
@@ -133,5 +148,5 @@ def test_LP25_runtime_lock_is_nonblocking_and_reports_the_existing_busy_refusal(
     with pytest.raises(ProcessBusyError, match=r"^Another Project V process holds the host lock$"):
         contender.__enter__()
     release(process)
-    with backend_for(sys.platform).runtime_lock(runtime):
-        assert (runtime / "runtime.lock").read_bytes() == b"0"
+    with backend_for(sys.platform).runtime_lock(runtime) as lock:
+        assert held_lock_bytes(lock) == b"0"
