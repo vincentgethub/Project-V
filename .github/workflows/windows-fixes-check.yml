@@ -1,0 +1,41 @@
+name: DIAGNOSTIC, NOT ACCEPTANCE - windows-fixes full pytest on Windows (no coverage gate)
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [windows-fixes]
+permissions:
+  contents: read
+jobs:
+  windows-pytest:
+    name: DIAGNOSTIC, NOT ACCEPTANCE - serial pytest (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 200
+    defaults:
+      run:
+        shell: bash
+        working-directory: vws-core
+    steps:
+      - name: Keep LF line endings so tests that read repository files match Linux
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, same pin as ci.yml verify
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5, same pin as ci.yml verify
+        with:
+          python-version: '3.12'
+      - name: Install hashed dependencies and local source
+        run: |
+          python -m pip install --require-hashes --no-deps -r requirements-dev.lock
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
+      - name: Offline tests with junit and skip reasons (DIAGNOSTIC, NOT ACCEPTANCE)
+        run: python -m pytest -q -m 'not perf' -rsfE -p no:cacheprovider --junitxml=windows-fixes-junit.xml
+      - name: Upload junit
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0; same pin as ci.yml
+        with:
+          name: windows-fixes-junit
+          path: vws-core/windows-fixes-junit.xml
+          if-no-files-found: warn
+          retention-days: 14
