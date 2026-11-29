@@ -22,7 +22,9 @@
     "risk-sizing-6",
     "risk-sizing-7"
   ],
-  "pool_sha256": "sha256:f607469cfb39ed3b2006bf3fc51945c6564100e5fa697028512524cc214ad9e9",
+  "pool_sha256": "sha256:625b046655a4fedffa5ecbaf08c62ff443d970c93379a806690cb355ac46728d",
+  "pool_rows": 5151,
   "source_unqualified_kills_sha256": "sha256:f9a186d507693c7f1bd45dd439b87f99506ce06809fca27bb03fd6695c5bd87b",
+  "source_unqualified_kills_note": "Describes the original unqualified-kill export of run 39856462454, not the current pool; it cannot be recomputed because that run's artifacts expired.",
   "source": "https://github.com/vincentgethub/Project-V/actions/runs/39856462454; excluded native K, reason crash, complete exports only"
 }

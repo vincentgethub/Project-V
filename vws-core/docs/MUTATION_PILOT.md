@@ -13,6 +13,13 @@ provenance hashes. They own 6,115 current mutants. The committed exception pool
 contains the baseline's 5,162 exception-only IDs, representing 5,043 distinct
 fingerprints. Its checksum normalizes CSV newlines to LF.
 
+After the S2 re-pin the pool is regenerated only by `python -m scripts.mutation_pilot_pool`
+(old pool, fingerprint map and `config/mutation-pilot-pool-classification.csv`): exact renumbers are
+remapped, vanished mutants removed, and multi-ID rows lose the exception, giving 5,151 rows. Only
+`pool_rows` and `pool_sha256` are recomputed. `source_unqualified_kills_sha256` describes the original
+export of run 39856462454, never the current pool, and is never recomputed because that run's
+artifacts expired.
+
 Seed: **39856462454**. Rank distinct fingerprints by
 `sha256(str(seed) + ':' + fingerprint)`, breaking ties by fingerprint, and take
 the first 100. Within a duplicate fingerprint choose the first native-ID
