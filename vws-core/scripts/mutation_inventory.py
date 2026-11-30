@@ -162,6 +162,14 @@ def generate_inventory(root: Path) -> dict[str, set[str]]:
     return result
 
 
+def partition_outside_map(
+    shards: tuple[Shard, ...], mapping: list[dict[str, str]]
+) -> tuple[str, ...]:
+    """IDs the partition owns that the fingerprint map's current inventory (new_id) does not contain."""
+    known = {row["new_id"] for row in mapping if row["new_id"]}
+    return tuple(sorted({key for shard in shards for key in shard.ids} - known))
+
+
 def prove_partition(shards: tuple[Shard, ...], generated: dict[str, set[str]]) -> str:
     from scripts.mutation_children import build_split
 
@@ -197,6 +205,10 @@ def prove_partition(shards: tuple[Shard, ...], generated: dict[str, set[str]]) -
 def build_manifest(root: Path, name: str) -> dict[str, Any]:
     path = root / "config/mutation-shards.json"
     shards = load_shards(path)
+    from scripts.mutation_fingerprints import MAP_PATH, read_map
+
+    mapping = read_map(root)
+    require(not partition_outside_map(shards, mapping), "partition ID outside the fingerprint map")
     generated = generate_inventory(root)
     inventory_hash = prove_partition(shards, generated)
     from scripts.mutation_c1 import chunk_shard
@@ -212,10 +224,8 @@ def build_manifest(root: Path, name: str) -> dict[str, Any]:
     )
     matched = generated_for_job.intersection(patterns) if patterns else generated_for_job
     require(matched == set(row.ids), "native CLI selection differs from assigned IDs")
-    from scripts.mutation_fingerprints import MAP_PATH, read_map
-
     fingerprints = {
-        record["new_id"]: record["fingerprint"] for record in read_map(root) if record["new_id"]
+        record["new_id"]: record["fingerprint"] for record in mapping if record["new_id"]
     }
     return {
         "shard": row.name,

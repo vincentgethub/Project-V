@@ -12,6 +12,7 @@ import yaml
 
 from backend.core.errors import DataIntegrityError
 from scripts import aggregate_mutations as gate
+from scripts import mutation_fingerprints as fingerprint_map
 from scripts.check_mutations import (
     OWNER_APPROVED_IDS,
     approved_equivalents,
@@ -21,8 +22,10 @@ from scripts.mutation_fingerprints import MAP_PATH, read_map
 from scripts.mutation_inventory import (
     ADDITIONS,
     BASE_SELECTION,
+    build_manifest,
     digest_ids,
     load_shards,
+    partition_outside_map,
     prove_partition,
 )
 from scripts.run_mutation_shard import parse_results, select_configuration
@@ -425,3 +428,34 @@ def test_OPS_06_duplicate_fingerprints_preserve_every_occurrence_in_source_order
         for group in duplicates
     )
     assert len({row["id"] for row in rows}) == len(rows)
+
+
+# The partition committed at 3c7132d held 10 IDs that the baseline-derived map did not know
+# (commit 8567984 added 6 + 4 executor mutants after the map's baseline 5dc9af8).
+EXECUTOR = "backend.execution.alpaca_executor.xǁAlpacaExecutorǁ"
+LATE_EXECUTOR_IDS = (
+    *(EXECUTOR + "_finalize_entry_cancellation__mutmut_" + str(n) for n in range(169, 175)),
+    *(EXECUTOR + "_journaled_stop_repair__mutmut_" + str(n) for n in range(279, 283)),
+)
+
+
+def test_OPS_06_every_partition_id_is_in_the_fingerprint_map() -> None:
+    shards = load_shards(ROOT / "config/mutation-shards.json")
+    assert partition_outside_map(shards, read_map(ROOT)) == ()
+
+
+def test_OPS_06_partition_ids_missing_from_the_map_are_named_not_ignored() -> None:
+    shards = load_shards(ROOT / "config/mutation-shards.json")
+    owned = {key for shard in shards for key in shard.ids}
+    assert set(LATE_EXECUTOR_IDS) <= owned
+    short = [row for row in read_map(ROOT) if row["new_id"] not in LATE_EXECUTOR_IDS]
+    assert partition_outside_map(shards, short) == tuple(sorted(LATE_EXECUTOR_IDS))
+
+
+def test_OPS_06_manifest_refuses_a_partition_id_the_map_does_not_contain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    short = [row for row in read_map(ROOT) if row["new_id"] not in LATE_EXECUTOR_IDS]
+    monkeypatch.setattr(fingerprint_map, "read_map", lambda _root: short)
+    with pytest.raises(DataIntegrityError, match="partition ID outside the fingerprint map"):
+        build_manifest(ROOT, load_shards(ROOT / "config/mutation-shards.json")[0].name)
