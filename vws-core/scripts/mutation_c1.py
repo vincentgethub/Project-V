@@ -33,10 +33,14 @@ RESULTS = "build/mutation-results"
 MINUTES_PER_ID = 2.0
 LIMIT_MINUTES = 100.0
 MAX_CHUNK = math.floor(LIMIT_MINUTES / MINUTES_PER_ID)
-# R1: C1 selects these tests in addition to its home shard's. test_attempt_fence.py is the only file that reaches the
-# abandoned-attempt code (run 46207424790: 55 "no tests" rows and many survivors there); the 135 normal children keep
-# their approved selection.
-C1_ADDITIONAL_TESTS: tuple[str, ...] = ("backend/tests/test_attempt_fence.py",)
+# R1: C1 selects these tests in addition to its home shard's, listed first. test_attempt_fence.py is the only existing file
+# that reaches the abandoned-attempt code (run 46207424790: 55 "no tests" rows and many survivors there);
+# test_executor_transport_ledger.py holds the exact-type, exact-message kill tests for the transport ledger. The 135 normal
+# children keep their approved selection.
+C1_ADDITIONAL_TESTS: tuple[str, ...] = (
+    "backend/tests/test_executor_transport_ledger.py",
+    "backend/tests/test_attempt_fence.py",
+)
 ROW_FIELDS = ("id", "fingerprint", "line", "operator", "mutated_text", "reason", "killing_test")
 
 
@@ -92,7 +96,7 @@ def plan(root: Path) -> dict[str, Any]:
             and all((root / path).is_file() for path in C1_ADDITIONAL_TESTS),
             "C1 additional test missing or already selected",
         )
-        groups[home[key].paths, home[key].additional_tests + C1_ADDITIONAL_TESTS].append(key)
+        groups[home[key].paths, C1_ADDITIONAL_TESTS + home[key].additional_tests].append(key)
     chunks: list[dict[str, Any]] = []
     for (paths, tests), keys in sorted(groups.items()):
         count = math.ceil(len(keys) / MAX_CHUNK)
