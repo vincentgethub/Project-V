@@ -13,7 +13,9 @@
       "paths": [
         "backend/execution/alpaca_executor.py"
       ],
-      "additional_tests": [],
+      "additional_tests": [
+        "backend/tests/test_attempt_fence.py"
+      ],
       "count": 45,
       "projected_minutes": 90.0,
       "ids": [
@@ -70,7 +72,9 @@
       "paths": [
         "backend/execution/alpaca_executor.py"
       ],
-      "additional_tests": [],
+      "additional_tests": [
+        "backend/tests/test_attempt_fence.py"
+      ],
       "count": 45,
       "projected_minutes": 90.0,
       "ids": [
@@ -127,7 +131,9 @@
       "paths": [
         "backend/execution/alpaca_executor.py"
       ],
-      "additional_tests": [],
+      "additional_tests": [
+        "backend/tests/test_attempt_fence.py"
+      ],
       "count": 44,
       "projected_minutes": 88.0,
       "ids": [
@@ -183,7 +189,9 @@
       "paths": [
         "backend/execution/alpaca_executor.py"
       ],
-      "additional_tests": [],
+      "additional_tests": [
+        "backend/tests/test_attempt_fence.py"
+      ],
       "count": 44,
       "projected_minutes": 88.0,
       "ids": [
@@ -239,7 +247,9 @@
       "paths": [
         "backend/execution/alpaca_executor.py"
       ],
-      "additional_tests": [],
+      "additional_tests": [
+        "backend/tests/test_attempt_fence.py"
+      ],
       "count": 44,
       "projected_minutes": 88.0,
       "ids": [
@@ -295,7 +305,9 @@
       "paths": [
         "backend/execution/alpaca_executor.py"
       ],
-      "additional_tests": [],
+      "additional_tests": [
+        "backend/tests/test_attempt_fence.py"
+      ],
       "count": 44,
       "projected_minutes": 88.0,
       "ids": [
@@ -351,7 +363,9 @@
       "paths": [
         "backend/execution/alpaca_executor.py"
       ],
-      "additional_tests": [],
+      "additional_tests": [
+        "backend/tests/test_attempt_fence.py"
+      ],
       "count": 44,
       "projected_minutes": 88.0,
       "ids": [
