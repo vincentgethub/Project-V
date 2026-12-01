@@ -144,6 +144,17 @@ def build_scenarios(session: Session) -> dict[str, UUID]:
             add_order(session, seq, parent=e, role="STOP", qty=1, number=100 + index),
             1,
         )
+    big = (
+        2**31 - 1
+    )  # the Integer column maximum; the children's sum exceeds 32 bits (SUM(integer) is bigint on PostgreSQL)
+    e = entry("near_int32_max", big, (big,))
+    for index in range(3):
+        add_fill(
+            session,
+            seq,
+            add_order(session, seq, parent=e, role="STOP", qty=big, number=5000 + index),
+            big,
+        )
     rng = random.Random(20261201)
     for index in range(40):
         e = entry(f"random_{index}", 50, tuple(rng.randint(1, 9) for _ in range(rng.randint(0, 4))))
@@ -196,4 +207,5 @@ def test_held_quantity_aggregate_equals_the_per_child_reference(url: str) -> Non
         assert held_quantity(session, named["children_but_entry_unfilled"]) == -4
         assert held_quantity(session, named["grandchild_not_counted"]) == 9
         assert held_quantity(session, named["sibling_isolation_a"]) == 3
+        assert held_quantity(session, named["near_int32_max"]) == (2**31 - 1) - 3 * (2**31 - 1)
     engine.dispose()
