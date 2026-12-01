@@ -7,6 +7,7 @@ mutant fails an assertion instead of crashing the test. Nothing here edits or re
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from backend.core.errors import (
 )
 from backend.core.system_state import SystemState
 from backend.execution.alpaca_executor import AlpacaExecutor
+from backend.execution.exit_variants import StopRaiseApproval, stop_raise_plan
 from backend.execution.models import BrokerOrder
 from backend.execution.worker import SingleAttemptWorker, TransportRecord, TransportState
 from backend.tests.test_attempt_fence import (
@@ -33,6 +35,8 @@ from backend.tests.test_attempt_fence import (
 from backend.tests.test_attempt_timeout import prepared_submit
 from backend.tests.test_auto_execution import AUTO, executor
 from backend.tests.test_swarm_and_callbacks import Harness, make_research_harness
+from backend.tests.test_v_stop_raises import entered as raise_entered
+from backend.tests.test_v_stop_raises import target_filled as raise_target_filled
 
 harness = make_research_harness
 T = TypeVar("T")
@@ -754,5 +758,87 @@ async def test_JSR_5_standalone_repair_without_a_recorded_approval_is_refused_by
         assert str(got) == "Standalone stop repair requires a recorded approval"
         assert "SELECT" not in steps(harness)
         assert not built.modes.entries_enabled
+    finally:
+        await built.close()
+
+
+async def raise_plan(
+    h: Harness, built: AlpacaExecutor, entry: ExecutionOrderRecord
+) -> StopRaiseApproval:
+    """A recorded, valid stop-raise approval for the held entry (the committed EX-05 recipe)."""
+    inputs = await built._fresh_exit_inputs(entry)
+    assert entry.stop_price is not None
+    plan = stop_raise_plan(
+        built._held_entry(entry),
+        await built._held_observation(entry, inputs),
+        built.calendar,
+        h.clock.now(),
+        raise_id=uuid4(),
+        qty=entry.qty,
+        old_stop=entry.stop_price,
+        last_trade=inputs.market.last_price,
+        quote_at=inputs.market.last_price_ts,
+        stale_quote_seconds=h.settings.stale_quote_seconds,
+        trail_atr_mult=Decimal(3),
+        config_hash=h.settings.config_hash,
+        yaml_hash=h.config.config_hash,
+    )
+    assert plan is not None
+    h.state.ledger.append(
+        SecurityEvent, kind="STOP_RAISE_APPROVAL", detail=plan.model_dump(mode="json")
+    )
+    return plan
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_3_standalone_repair_selects_the_approved_stop_and_a_completed_raise_is_rebased(
+    harness: Harness,
+) -> None:
+    built, client, entry = await raise_entered(harness)
+    try:
+        await raise_target_filled(harness, built, client)
+        plan = await raise_plan(harness, built, entry)
+        await built._cancel_sells(entry)
+        before = len(client.posts)
+        level, journal = await completed_async(
+            built._journaled_stop_repair(
+                entry,
+                entry.qty,
+                plan.old_stop,
+                plan.new_stop,
+                approval=plan,
+                standalone_repair=True,
+            )
+        )
+        raise_hex = plan.raise_id.hex
+        assert level == plan.new_stop
+        assert steps(harness) == [None, "CANCEL", "SELECT", "SUBMIT", "SUBMIT"]
+        assert journal["step"] == "SUBMIT"
+        assert journal["new_client_id"] == "vws-m-" + raise_hex + "-r"
+        assert journal["old_client_id"] == "vws-m-" + raise_hex
+        assert len(client.posts) - before == 1
+        assert client.posts[-1] == {
+            "symbol": entry.symbol,
+            "qty": str(entry.qty),
+            "side": "sell",
+            "type": "stop",
+            "time_in_force": "gtc",
+            "client_order_id": "vws-m-" + raise_hex + "-r",
+            "stop_price": f"{plan.new_stop:.2f}",
+        }
+        # A completed raise is rebased: its own IDs are not reused as new repair IDs.
+        built._stop_moved(plan, "REPAIRED", level)
+        again, rebased = await completed_async(
+            built._journaled_stop_repair(
+                entry, entry.qty, plan.new_stop, plan.new_stop, approval=plan
+            )
+        )
+        assert again == plan.new_stop
+        assert steps(harness)[5:] == [None, "REBASE", "CANCEL", "SUBMIT", "SUBMIT"]
+        assert rebased["approval"] is None and rebased["superseded_approval"] is not None
+        assert rebased["standalone"] is True
+        assert rebased["new_client_id"] == "vws-j-" + rebased["repair_id"] + "-new"
+        assert rebased["old_client_id"] == "vws-j-" + rebased["repair_id"] + "-old"
     finally:
         await built.close()
