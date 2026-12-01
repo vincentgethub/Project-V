@@ -14,6 +14,7 @@ import pytest
 
 from backend.core.database import ExecutionOrderRecord, SecurityEvent
 from backend.core.errors import (
+    ConfigurationError,
     DataIntegrityError,
     ProviderError,
     ReconciliationError,
@@ -25,11 +26,13 @@ from backend.execution.worker import SingleAttemptWorker, TransportRecord, Trans
 from backend.tests.test_attempt_fence import (
     HaltNotices,
     PhysicalPaperBroker,
+    coverage,
     evidence,
     held_position,
 )
+from backend.tests.test_attempt_timeout import prepared_submit
 from backend.tests.test_auto_execution import AUTO, executor
-from backend.tests.test_swarm_and_callbacks import Harness, deliver, make_research_harness
+from backend.tests.test_swarm_and_callbacks import Harness, make_research_harness
 
 harness = make_research_harness
 T = TypeVar("T")
@@ -40,24 +43,50 @@ PENDING = "EX-05: unresolved physical attempt forbids a conflicting repair"
 AMBIGUOUS = "Ambiguous order and failed lookup; HALTED, no retry"
 
 
-def captured(call: Callable[[], T]) -> T | Exception:
+def captured(call: Callable[[], object]) -> Exception:
+    """The Exception (never a BaseException) the call raises; AssertionError if it raises nothing."""
+    try:
+        result = call()
+    except Exception as error:
+        return error
+    raise AssertionError(f"nothing was raised; the call returned {result!r}")
+
+
+async def captured_async(awaitable: Awaitable[object]) -> Exception:
+    """Async twin of captured(): the raised Exception, or AssertionError if nothing is raised."""
+    try:
+        result = await awaitable
+    except Exception as error:
+        return error
+    raise AssertionError(f"nothing was raised; the awaitable returned {result!r}")
+
+
+def completed(call: Callable[[], T]) -> T:
+    """The call's result; an Exception from a mutant becomes an AssertionError that names it."""
     try:
         return call()
     except Exception as error:
-        return error
+        raise AssertionError(f"unexpected {type(error).__name__}: {error}") from error
 
 
-async def captured_async(awaitable: Awaitable[T]) -> T | Exception:
+async def completed_async(awaitable: Awaitable[T]) -> T:
+    """Async twin of completed()."""
     try:
         return await awaitable
     except Exception as error:
-        return error
+        raise AssertionError(f"unexpected {type(error).__name__}: {error}") from error
 
 
-async def entered(h: Harness) -> tuple[AlpacaExecutor, ExecutionOrderRecord]:
-    built = executor(h, PhysicalPaperBroker(h))
-    await built.enter((await deliver(h)).proposal_id)
-    return built, next(row for row in built._instructions() if row.role == "ENTRY")
+async def entered(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AlpacaExecutor, ExecutionOrderRecord]:
+    """The durable ENTRY intent, journaled by admission and stopped before any physical attempt.
+
+    Nothing after the journal runs, so no outcome row is written and a mutant of _outcome cannot
+    fail this setup: it can only fail the assertions of the test that calls _outcome itself.
+    """
+    built, intent, _request, _guard = await prepared_submit(h, PhysicalPaperBroker(h), monkeypatch)
+    return built, intent
 
 
 Kind = Literal[
@@ -117,12 +146,12 @@ def stub_proof(
 async def test_DTP_1_a_matching_durable_abandoned_event_returns_the_same_proof_object(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    built, entry = await entered(harness)
+    built, entry = await entered(harness, monkeypatch)
     try:
         proof = abandoned(entry.client_order_id)
         calls = stub_proof(built, monkeypatch, proof, entry)
         built._record_transport(proof)
-        got = captured(lambda: built._durable_transport_proof(entry))
+        got = completed(lambda: built._durable_transport_proof(entry))
         assert got is proof
         assert calls == [entry.client_order_id]
     finally:
@@ -134,10 +163,10 @@ async def test_DTP_1_a_matching_durable_abandoned_event_returns_the_same_proof_o
 async def test_DTP_2_no_worker_proof_means_no_proof_and_no_ledger_query_result(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    built, entry = await entered(harness)
+    built, entry = await entered(harness, monkeypatch)
     try:
         calls = stub_proof(built, monkeypatch, abandoned("another-client-id"), entry)
-        assert captured(lambda: built._durable_transport_proof(entry)) is None
+        assert completed(lambda: built._durable_transport_proof(entry)) is None
         assert calls == [entry.client_order_id]
     finally:
         await built.close()
@@ -148,10 +177,10 @@ async def test_DTP_2_no_worker_proof_means_no_proof_and_no_ledger_query_result(
 async def test_DTP_3_a_worker_proof_without_any_ledger_event_is_refused(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    built, entry = await entered(harness)
+    built, entry = await entered(harness, monkeypatch)
     try:
         stub_proof(built, monkeypatch, abandoned(entry.client_order_id), entry)
-        assert captured(lambda: built._durable_transport_proof(entry)) is None
+        assert completed(lambda: built._durable_transport_proof(entry)) is None
     finally:
         await built.close()
 
@@ -172,7 +201,7 @@ NEAR_MISSES: dict[str, dict[str, Any]] = {
 async def test_DTP_4_an_event_wrong_in_exactly_one_field_is_not_proof(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, field: str
 ) -> None:
-    built, entry = await entered(harness)
+    built, entry = await entered(harness, monkeypatch)
     try:
         proof = abandoned(entry.client_order_id)
         stub_proof(built, monkeypatch, proof, entry)
@@ -181,14 +210,14 @@ async def test_DTP_4_an_event_wrong_in_exactly_one_field_is_not_proof(
             kind="EXECUTION_ATTEMPT_ABANDONED",
             detail=detail_for(built, harness, proof, **NEAR_MISSES[field]),
         )
-        assert captured(lambda: built._durable_transport_proof(entry)) is None
+        assert completed(lambda: built._durable_transport_proof(entry)) is None
         # The same event with the right field is accepted, so only that field decided.
         harness.state.ledger.append(
             SecurityEvent,
             kind="EXECUTION_ATTEMPT_ABANDONED",
             detail=detail_for(built, harness, proof),
         )
-        assert captured(lambda: built._durable_transport_proof(entry)) is proof
+        assert completed(lambda: built._durable_transport_proof(entry)) is proof
     finally:
         await built.close()
 
@@ -198,7 +227,7 @@ async def test_DTP_4_an_event_wrong_in_exactly_one_field_is_not_proof(
 async def test_DTP_5_an_event_of_another_kind_is_not_proof(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    built, entry = await entered(harness)
+    built, entry = await entered(harness, monkeypatch)
     try:
         proof = abandoned(entry.client_order_id)
         stub_proof(built, monkeypatch, proof, entry)
@@ -207,7 +236,7 @@ async def test_DTP_5_an_event_of_another_kind_is_not_proof(
             kind="EXECUTION_ATTEMPT_UNCERTAIN",
             detail=detail_for(built, harness, proof),
         )
-        assert captured(lambda: built._durable_transport_proof(entry)) is None
+        assert completed(lambda: built._durable_transport_proof(entry)) is None
     finally:
         await built.close()
 
@@ -226,13 +255,18 @@ async def test_DTP_5_an_event_of_another_kind_is_not_proof(
     ],
 )
 async def test_REC_1_the_record_is_written_with_exactly_the_evidence_fields(
-    harness: Harness, kind: Kind, state: TransportState, never: bool, paused: bool
+    harness: Harness,
+    kind: Kind,
+    state: TransportState,
+    never: bool,
+    paused: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    built, entry = await entered(harness)
+    built, entry = await entered(harness, monkeypatch)
     try:
         broker_id = uuid4()
         record = TransportRecord(uuid4(), entry.client_order_id, state, "cancelled", kind, never)
-        assert captured(lambda: built._record_transport(record, broker_order_id=broker_id)) is None
+        assert completed(lambda: built._record_transport(record, broker_order_id=broker_id)) is None
         saved = evidence(harness, kind)[-1]
         stamp = datetime.fromisoformat(saved["timestamp"])
         assert stamp.tzinfo is not None and stamp <= harness.clock.now()
@@ -256,11 +290,13 @@ async def test_REC_1_the_record_is_written_with_exactly_the_evidence_fields(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_REC_2_without_a_broker_order_the_field_is_stored_as_null(harness: Harness) -> None:
-    built, entry = await entered(harness)
+async def test_REC_2_without_a_broker_order_the_field_is_stored_as_null(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, entry = await entered(harness, monkeypatch)
     try:
         record = abandoned(entry.client_order_id, "EXECUTION_ATTEMPT_ABANDONED")
-        assert captured(lambda: built._record_transport(record)) is None
+        assert completed(lambda: built._record_transport(record)) is None
         assert evidence(harness, "EXECUTION_ATTEMPT_ABANDONED")[-1]["broker_order_id"] is None
     finally:
         await built.close()
@@ -343,10 +379,12 @@ async def test_JSR_2_an_event_that_misses_one_criterion_is_not_a_contradiction(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_OUT_1_a_plain_error_outcome_is_stored_without_a_reason_key(harness: Harness) -> None:
-    built, entry = await entered(harness)
+async def test_OUT_1_a_plain_error_outcome_is_stored_without_a_reason_key(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, entry = await entered(harness, monkeypatch)
     try:
-        assert captured(lambda: built._outcome(entry, "ERROR", ProviderError("canary"))) is None
+        assert completed(lambda: built._outcome(entry, "ERROR", ProviderError("canary"))) is None
         assert evidence(harness, "EXECUTION_SUBMIT_OUTCOME")[-1] == {
             "execution_order_id": str(entry.id),
             "account_id": built.modes.account_id,
@@ -360,11 +398,13 @@ async def test_OUT_1_a_plain_error_outcome_is_stored_without_a_reason_key(harnes
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_OUT_2_a_fenced_not_sent_outcome_keeps_its_static_reason(harness: Harness) -> None:
-    built, entry = await entered(harness)
+async def test_OUT_2_a_fenced_not_sent_outcome_keeps_its_static_reason(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, entry = await entered(harness, monkeypatch)
     try:
         assert (
-            captured(
+            completed(
                 lambda: built._outcome(
                     entry, "NOT_SENT", ProviderError("canary"), reason="fenced before transport"
                 )
@@ -391,7 +431,7 @@ async def test_OUT_2_a_fenced_not_sent_outcome_keeps_its_static_reason(harness: 
 async def test_LAA_1_a_failed_lookup_halts_with_the_lookup_fault_and_a_static_message(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    built, entry = await entered(harness)
+    built, entry = await entered(harness, monkeypatch)
     try:
         notices = HaltNotices()
         harness.state.notifier.delegate = notices
@@ -429,17 +469,77 @@ def spy_context(built: AlpacaExecutor, monkeypatch: pytest.MonkeyPatch) -> list[
     return seen
 
 
+LOOKUP_UNAVAILABLE = "Client-ID lookup is unavailable; never retry this intent"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_CTX_1_lookup_binds_the_looked_up_client_id(
+async def test_LOOK_1_a_known_client_id_is_looked_up_bound_and_returned(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    built, _ = await entered(harness)
+    built, client, _entry, old_stop = await held_position(harness)
     try:
         seen = spy_context(built, monkeypatch)
-        captured_result = await captured_async(built._lookup("vws-context-probe"))
-        assert not isinstance(captured_result, Exception) or type(captured_result) is ProviderError
+        before = len(client.lookups)
+        known = next(iter(client.orders))
+        found = await completed_async(built._lookup(known))
+        assert isinstance(found, BrokerOrder)
+        assert found.client_order_id == known
+        assert client.lookups[before:] == [known]
+        assert seen == [known]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_LOOK_2_an_unknown_client_id_is_a_verified_404_and_returns_none(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, _entry, _old_stop = await held_position(harness)
+    try:
+        seen = spy_context(built, monkeypatch)
+        before = len(client.lookups)
+        assert await completed_async(built._lookup("vws-context-probe")) is None
+        assert client.lookups[before:] == ["vws-context-probe"]
         assert seen == ["vws-context-probe"]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_LOOK_3_a_transport_failure_is_the_static_unavailable_refusal(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, _entry, old_stop = await held_position(harness)
+    try:
+
+        def unavailable(client_id: str) -> dict[str, Any]:
+            raise TimeoutError("lookup transport canary")
+
+        monkeypatch.setattr(client, "get_order_by_client_id", unavailable)
+        got = await captured_async(built._lookup(old_stop.client_order_id))
+        assert type(got) is ProviderError
+        assert str(got) == LOOKUP_UNAVAILABLE
+        assert got.__cause__ is None and got.__suppress_context__ is True
+        assert harness.state.current() != SystemState.HALTED
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_LOOK_4_a_lookup_that_returns_another_order_is_refused(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, entry, old_stop = await held_position(harness)
+    try:
+        other = client.orders[entry.client_order_id]
+        monkeypatch.setattr(client, "get_order_by_client_id", lambda client_id: other)
+        got = await captured_async(built._lookup(old_stop.client_order_id))
+        assert type(got) is ReconciliationError
+        assert str(got) == "Client-ID lookup returned another order"
     finally:
         await built.close()
 
@@ -452,12 +552,12 @@ async def test_CTX_2_read_bound_and_cancel_bind_the_instruction_client_id(
     built, client, entry, old_stop = await held_position(harness)
     try:
         seen = spy_context(built, monkeypatch)
-        broker = await captured_async(built._read_bound(old_stop))
+        broker = await completed_async(built._read_bound(old_stop))
         assert isinstance(broker, BrokerOrder)
         assert broker.client_order_id == old_stop.client_order_id
         assert seen == [old_stop.client_order_id]
         seen.clear()
-        got = await captured_async(built._cancel_and_poll(old_stop, broker, verify_fills=False))
+        got = await completed_async(built._cancel_and_poll(old_stop, broker, verify_fills=False))
         assert isinstance(got, BrokerOrder) and not got.is_open
         assert len(seen) >= 2 and set(seen) == {old_stop.client_order_id}
     finally:
@@ -476,16 +576,16 @@ NOT_ENTERED_NOTICE = (
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
 async def test_CAS_1_without_a_broker_order_the_submit_is_recorded_not_sent_and_halted(
     harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    built, entry = await entered(harness)
+    built, entry = await entered(harness, monkeypatch)
     try:
         notices = HaltNotices()
         harness.state.notifier.delegate = notices
         proof = abandoned(entry.client_order_id)
-        got = await captured_async(
+        await completed_async(
             built._confirm_abandoned_submit(entry, proof, None, ProviderError("canary"))
         )
-        assert got is None
         assert evidence(harness, "EXECUTION_SUBMIT_OUTCOME")[-1] == {
             "execution_order_id": str(entry.id),
             "account_id": built.modes.account_id,
@@ -508,7 +608,7 @@ async def test_CAS_2_a_broker_order_contradicts_the_proof_with_exact_evidence_an
 ) -> None:
     built, _client, _entry, old_stop = await held_position(harness)
     try:
-        broker = await captured_async(built._read_bound(old_stop))
+        broker = await completed_async(built._read_bound(old_stop))
         assert isinstance(broker, BrokerOrder)
         notices = HaltNotices()
         harness.state.notifier.delegate = notices
@@ -541,5 +641,118 @@ async def test_CAS_2_a_broker_order_contradicts_the_proof_with_exact_evidence_an
         assert harness.state.current() == SystemState.HALTED
         assert notices.calls[-1] == ("HALTED", "Broker order contradicts durable never-sent proof")
         assert sent == [(NOT_ENTERED_NOTICE.format(env=built.environment), True, old_stop.order_id)]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_READ_2_a_previously_bound_order_that_disappears_is_refused_with_its_cause(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, _entry, old_stop = await held_position(harness)
+    try:
+        assert isinstance(await completed_async(built._read_bound(old_stop)), BrokerOrder)
+
+        def gone(order_id: object, filter: object = None) -> dict[str, Any]:
+            raise TimeoutError("bound read canary")
+
+        monkeypatch.setattr(client, "get_order_by_id", gone)
+        got = await captured_async(built._read_bound(old_stop))
+        assert type(got) is ReconciliationError
+        assert str(got) == "Previously bound broker order disappeared"
+        assert type(got.__cause__) is TimeoutError and str(got.__cause__) == "bound read canary"
+    finally:
+        await built.close()
+
+
+# ---- __init__ recorder wiring (alpaca_executor.py:662-664) ----
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_INIT_1_construction_wires_the_transport_recorder_and_the_halt_callback(
+    harness: Harness,
+) -> None:
+    built = completed(lambda: executor(harness, PhysicalPaperBroker(harness)))
+    try:
+        assert type(built) is AlpacaExecutor
+        assert built.worker._recorder == built._record_transport
+        assert built.worker._refusal_error == built.state.halt_for_error
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_INIT_2_the_worker_refuses_a_missing_recorder_or_halt_callback_by_name(
+    harness: Harness,
+) -> None:
+    built = executor(harness, PhysicalPaperBroker(harness))
+    try:
+        missing: Any = None
+        no_recorder = captured(
+            lambda: built.worker.set_transport_recorder(
+                missing, on_refusal_error=built.state.halt_for_error
+            )
+        )
+        assert type(no_recorder) is ConfigurationError
+        assert str(no_recorder) == "Order worker requires a transport recorder"
+        no_callback = captured(
+            lambda: built.worker.set_transport_recorder(
+                built._record_transport, on_refusal_error=missing
+            )
+        )
+        assert type(no_callback) is ConfigurationError
+        assert str(no_callback) == "Order worker requires a refusal-error HALT callback"
+        assert built.worker._recorder == built._record_transport
+        assert built.worker._refusal_error == built.state.halt_for_error
+    finally:
+        await built.close()
+
+
+# ---- _journaled_stop_repair: full repair and standalone refusal ----
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_4_a_full_repair_cancels_the_old_stop_once_and_restores_exact_coverage(
+    harness: Harness,
+) -> None:
+    built, client, entry, _old_stop = await held_position(harness)
+    try:
+        qty = int(client.positions[0]["qty"])
+        assert entry.stop_price is not None
+        before = len(client.transport)
+        level, journal = await completed_async(
+            built._journaled_stop_repair(entry, qty, entry.stop_price, entry.stop_price)
+        )
+        assert level == entry.stop_price
+        assert [kind for kind, _ in client.transport[before:]].count("cancel") == 1
+        assert steps(harness) == [None, "CANCEL", "SUBMIT", "SUBMIT"]
+        assert journal["step"] == "SUBMIT"
+        assert coverage(harness, client, entry) == qty
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_5_standalone_repair_without_a_recorded_approval_is_refused_by_name(
+    harness: Harness,
+) -> None:
+    built, client, entry, _old_stop = await held_position(harness)
+    try:
+        qty = int(client.positions[0]["qty"])
+        assert entry.stop_price is not None
+        got = await captured_async(
+            built._journaled_stop_repair(
+                entry, qty, entry.stop_price, entry.stop_price, standalone_repair=True
+            )
+        )
+        assert type(got) is DataIntegrityError
+        assert str(got) == "Standalone stop repair requires a recorded approval"
+        assert "SELECT" not in steps(harness)
+        assert not built.modes.entries_enabled
     finally:
         await built.close()
