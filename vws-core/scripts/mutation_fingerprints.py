@@ -24,7 +24,7 @@ from mutmut.mutation.trampoline_templates import mangle_function_name
 from mutmut.utils.format_utils import get_mutant_name
 
 from backend.core.errors import DataIntegrityError
-from scripts.mutation_inventory import EXPECTED_TOTAL
+from scripts.mutation_inventory import map_total
 
 BASE_COMMIT_URL = (
     "https://github.com/vincentgethub/Project-V/commit/5dc9af896d3fec6bc8e1b38eb2159641a740b27a"
@@ -135,7 +135,7 @@ def read_map(root: Path) -> list[dict[str, str]]:
     old = [row["old_id"] for row in rows if row["old_id"]]
     new = [row["new_id"] for row in rows if row["new_id"]]
     require(len(old) == len(set(old)) == 15457, "old map inventory")
-    require(len(new) == len(set(new)) == EXPECTED_TOTAL, "new map inventory")
+    require(bool(new) and len(new) == len(set(new)), "new map inventory")
     require(
         all(re.fullmatch(r"sha256:[a-f0-9]{64}", row["fingerprint"]) is not None for row in rows),
         "fingerprint format",
@@ -229,7 +229,14 @@ def pair_group(
     return pairs
 
 
+def require_mutmut_version() -> None:
+    from importlib.metadata import version
+
+    require(version("mutmut") == "3.8.0", "mutmut version is not the pinned 3.8.0")
+
+
 def generate_map(root: Path, baseline: Path) -> tuple[bytes, dict[str, Any]]:
+    require_mutmut_version()
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["mutmut"]
     old_config = tomllib.loads((baseline / "pyproject.toml").read_text(encoding="utf-8"))["tool"][
         "mutmut"
@@ -282,7 +289,7 @@ def generate_map(root: Path, baseline: Path) -> tuple[bytes, dict[str, Any]]:
         == {key for job in old_partition["shards"] for key in job["ids"]},
         "baseline ID names",
     )
-    require(len(old_rows) == 15457 and len(new_rows) == EXPECTED_TOTAL, "inventory totals")
+    require(len(old_rows) == 15457 and bool(new_rows), "inventory totals")
     old_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     new_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in old_rows:
@@ -319,7 +326,7 @@ def generate_map(root: Path, baseline: Path) -> tuple[bytes, dict[str, Any]]:
         "GONE": sum(row["bucket"] == "GONE" for row in unmatched),
     }
     require(
-        counts["MATCHED"] + counts["NEW"] == EXPECTED_TOTAL
+        counts["MATCHED"] + counts["NEW"] == len(new_rows)
         and counts["MATCHED"] + counts["GONE"] == 15457,
         "bucket totals",
     )
@@ -330,6 +337,7 @@ def generate_map(root: Path, baseline: Path) -> tuple[bytes, dict[str, Any]]:
     return stream.getvalue().encode("utf-8"), {
         "base_commit": BASE_COMMIT,
         "counts": counts,
+        "fresh_total": len(new_rows),
         "unmatched": unmatched,
         "duplicates": duplicates,
     }
@@ -345,6 +353,10 @@ def main() -> int:
         content, proof = generate_map(root, args.baseline)
         destination = root / MAP_PATH
         if args.check:
+            require(
+                proof["fresh_total"] == map_total(root),
+                "fresh inventory differs from the committed map total",
+            )
             require(destination.read_bytes() == content, "committed fingerprint map differs")
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)

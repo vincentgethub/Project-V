@@ -232,6 +232,27 @@ def verified_chunks(root: Path) -> list[dict[str, Any]]:
     return chunks
 
 
+MATRIX_WORKFLOW = ".github/workflows/s2-kill-evidence.yml"
+MATRIX_BLOCK = re.compile(r"(      matrix:\n        chunk:\n)((?:          - c1-\d+\n)+)")
+
+
+def matrix_text(workflow: str, names: list[str]) -> str:
+    """The workflow text with its chunk matrix replaced by the plan's chunk names (nothing else changes)."""
+    require(len(MATRIX_BLOCK.findall(workflow)) == 1, "workflow chunk matrix block")
+    require(bool(names) and len(names) == len(set(names)), "chunk names")
+    block = "".join(f"          - {name}\n" for name in names)
+    return MATRIX_BLOCK.sub(lambda match: match.group(1) + block, workflow)
+
+
+def matrix_outputs(root: Path) -> dict[Path, bytes]:
+    """Both committed copies of the workflow (repo root and vws-core), regenerated from the deterministic plan."""
+    names = [chunk["chunk"] for chunk in json.loads(encoded_plan(root))["chunks"]]
+    outputs: dict[Path, bytes] = {}
+    for path in (root.parent / MATRIX_WORKFLOW, root / MATRIX_WORKFLOW):
+        outputs[path] = matrix_text(path.read_text(encoding="utf-8"), names).encode("utf-8")
+    return outputs
+
+
 def chunk_shard(root: Path, name: str) -> Shard | None:
     """A C1 chunk as a native shard (so the unchanged runner and manifest builder apply), or None."""
     if re.fullmatch(r"c1-\d+", name) is None:
@@ -379,6 +400,19 @@ def main() -> int:
                     chunk["projected_minutes"],
                     "min worst case",
                 )
+        elif mode == "matrix":
+            for path, text in matrix_outputs(root).items():
+                if "--check" in sys.argv:
+                    require(
+                        path.read_bytes() == text, "workflow chunk matrix differs from the plan"
+                    )
+                else:
+                    path.write_bytes(text)
+            print(
+                "C1 matrix PASS:",
+                "checked" if "--check" in sys.argv else "written",
+                "2 workflow copies",
+            )
         elif mode == "rows":
             name = os.environ["VWS_MUTATION_SHARD"]
             rows = chunk_rows(root, name)
@@ -388,7 +422,9 @@ def main() -> int:
             summary = aggregate(root, root / RESULTS)
             print("C1 aggregate PASS:", json.dumps(summary, sort_keys=True))
         else:
-            print("Usage: python -m scripts.mutation_c1 plan [--check] | rows | aggregate")
+            print(
+                "Usage: python -m scripts.mutation_c1 plan [--check] | matrix [--check] | rows | aggregate"
+            )
             return 2
         return 0
     except Exception as error:

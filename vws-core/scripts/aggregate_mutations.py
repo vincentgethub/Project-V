@@ -11,7 +11,7 @@ from scripts.check_mutations import approved_equivalents
 from scripts.mutation_evidence import aggregate_exports
 from scripts.mutation_fingerprints import MAP_PATH, read_map
 from scripts.mutation_inventory import (
-    EXPECTED_TOTAL,
+    expected_total,
     generate_inventory,
     load_shards,
     prove_partition,
@@ -22,7 +22,7 @@ from scripts.mutation_inventory import (
 def aggregate(root: Path, directory: Path, head: str, matrix_result: str) -> dict[str, Any]:
     config = root / "config/mutation-shards.json"
     shards = load_shards(config)
-    inventory_hash = prove_partition(shards, generate_inventory(root))
+    inventory_hash = prove_partition(shards, generate_inventory(root), root)
     assignment_hash = hashlib.sha256(config.read_bytes()).hexdigest()
     approvals = approved_equivalents(root / "config/tax-equivalent-mutants.json")
     fingerprint_map_hash = hashlib.sha256((root / MAP_PATH).read_bytes()).hexdigest()
@@ -135,8 +135,9 @@ def aggregate(root: Path, directory: Path, head: str, matrix_result: str) -> dic
             json.dumps(dict(counts), sort_keys=True),
             "FAIL" if error else "PASS",
         )
-    require(len(all_records) <= EXPECTED_TOTAL, "unexpected processed IDs")
-    if len(all_records) != EXPECTED_TOTAL:
+    total = expected_total(root)
+    require(len(all_records) <= total, "unexpected processed IDs")
+    if len(all_records) != total:
         failures.append("not all current IDs processed")
     if matrix_result != "success":
         failures.append("one or more matrix jobs did not succeed")
@@ -145,7 +146,7 @@ def aggregate(root: Path, directory: Path, head: str, matrix_result: str) -> dic
     )
     processed = sum(status != "not checked" for status in all_records.values())
     summary = {
-        "expected": EXPECTED_TOTAL,
+        "expected": total,
         "fingerprint_map_sha256": fingerprint_map_hash,
         "kill_reasons": dict(Counter(row["reason"] for row in all_audits)),
         "qualified_killed": sum(
@@ -158,7 +159,7 @@ def aggregate(root: Path, directory: Path, head: str, matrix_result: str) -> dic
         ],
         "reported": len(all_records),
         "processed": processed,
-        "unprocessed": EXPECTED_TOTAL - processed,
+        "unprocessed": total - processed,
         "inventory_sha256": inventory_hash,
         "assignment_sha256": assignment_hash,
         "head_sha": head,
@@ -211,12 +212,14 @@ def main() -> int:
             "Processed:",
             summary["processed"],
             "/",
-            EXPECTED_TOTAL,
+            expected_total(root),
             "unlisted survivors:",
             summary["unlisted_survivors"],
         )
         require(summary["passed"] is True, "aggregate incomplete or unverified")
-        print(f"Aggregate mutation gate PASS: all {EXPECTED_TOTAL} IDs processed exactly once")
+        print(
+            f"Aggregate mutation gate PASS: all {expected_total(root)} IDs processed exactly once"
+        )
         return 0
     except Exception:
         print(

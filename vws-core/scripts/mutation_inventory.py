@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
@@ -14,7 +15,35 @@ from typing import Any
 
 from backend.core.errors import DataIntegrityError
 
-EXPECTED_TOTAL = 15717
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def map_total(root: Path) -> int:
+    """Number of current IDs, derived from the committed fingerprint map. Fails closed: a missing or invalid map raises."""
+    from scripts.mutation_fingerprints import MAP_PATH  # lazy: that module imports this one
+
+    path = root / MAP_PATH
+    require(path.is_file(), "fingerprint map is missing; the total is derived from it")
+    with path.open(encoding="utf-8", newline="") as stream:
+        ids = [row["new_id"] for row in csv.DictReader(stream) if row["new_id"]]
+    require(bool(ids) and len(ids) == len(set(ids)), "fingerprint map current IDs")
+    return len(ids)
+
+
+def expected_total(root: Path) -> int:
+    return map_total(root)
+
+
+def __getattr__(name: str) -> int:
+    """Compatibility for committed tests that `from scripts.mutation_inventory import EXPECTED_TOTAL`.
+
+    Derived from this checkout's committed map on access, never typed; scripts call expected_total(root) instead.
+    """
+    if name == "EXPECTED_TOTAL":
+        return expected_total(_REPO_ROOT)
+    raise AttributeError(name)
+
+
 PARENT_JOBS = {
     "executor-a": 8,
     "executor-b": 9,
@@ -82,7 +111,7 @@ def load_shards(path: Path) -> tuple[Shard, ...]:
         data["schema_version"] == 2 and data["generator_version"] == "3.8.0", "partition format"
     )
     require(
-        type(data["expected_total"]) is int and data["expected_total"] == EXPECTED_TOTAL,
+        type(data["expected_total"]) is int and data["expected_total"] == expected_total(root),
         "inventory total",
     )
     prove_child_ownership(root, data)
@@ -125,7 +154,7 @@ def load_shards(path: Path) -> tuple[Shard, ...]:
         )
     names = [shard.name for shard in shards]
     require(len(names) == len(set(names)) == 135, "expected 135 child jobs")
-    require(len(seen) == EXPECTED_TOTAL, "missing or extra assigned IDs")
+    require(len(seen) == expected_total(root), "missing or extra assigned IDs")
     return tuple(shards)
 
 
@@ -155,9 +184,10 @@ def generate_inventory(root: Path) -> dict[str, set[str]]:
         require(len(keys) == len(set(keys)), "duplicate generated ID")
         result[filename] = set(keys)
     union = set().union(*result.values())
+    total = expected_total(root)
     require(
-        len(union) == sum(map(len, result.values())) == EXPECTED_TOTAL,
-        "fresh inventory differs from 15717",
+        len(union) == sum(map(len, result.values())) == total,
+        f"fresh inventory differs from {total}",
     )
     return result
 
@@ -170,12 +200,14 @@ def partition_outside_map(
     return tuple(sorted({key for shard in shards for key in shard.ids} - known))
 
 
-def prove_partition(shards: tuple[Shard, ...], generated: dict[str, set[str]]) -> str:
+def prove_partition(
+    shards: tuple[Shard, ...], generated: dict[str, set[str]], root: Path | None = None
+) -> str:
+    """`root` is the checkout under test; omitted only by the committed tests, which run in this checkout."""
     from scripts.mutation_children import build_split
 
-    expected = {
-        row["shard"]: row for row in build_split(Path(__file__).resolve().parents[1])["shards"]
-    }
+    checkout = _REPO_ROOT if root is None else root
+    expected = {row["shard"]: row for row in build_split(checkout)["shards"]}
     require(
         len(shards) == 135 and {shard.name for shard in shards} == set(expected), "child job names"
     )
@@ -197,7 +229,8 @@ def prove_partition(shards: tuple[Shard, ...], generated: dict[str, set[str]]) -
         seen.update(shard.ids)
     actual = set().union(*generated.values())
     require(
-        seen == actual and len(seen) == EXPECTED_TOTAL, "unassigned or nonexistent generated ID"
+        seen == actual and len(seen) == expected_total(checkout),
+        "unassigned or nonexistent generated ID",
     )
     return digest_ids(actual)
 
@@ -210,7 +243,7 @@ def build_manifest(root: Path, name: str) -> dict[str, Any]:
     mapping = read_map(root)
     require(not partition_outside_map(shards, mapping), "partition ID outside the fingerprint map")
     generated = generate_inventory(root)
-    inventory_hash = prove_partition(shards, generated)
+    inventory_hash = prove_partition(shards, generated, root)
     from scripts.mutation_c1 import chunk_shard
 
     chunk = chunk_shard(root, name)  # an S2 kill-evidence chunk; None for the 135 normal children
@@ -253,7 +286,7 @@ def main() -> int:
         destination = Path(os.environ["RUNNER_TEMP"], "vws-mutation-shard.json")
         destination.write_text(json.dumps(manifest, ensure_ascii=True), encoding="utf-8")
         print(
-            "Partition proof PASS: 18 files; 135 jobs; 15717 freshly generated unique IDs; every ID owned exactly once"
+            f"Partition proof PASS: 18 files; 135 jobs; {expected_total(root)} freshly generated unique IDs; every ID owned exactly once"
         )
         print("Inventory SHA256:", manifest["inventory_sha256"])
         print("Shard:", manifest["shard"], "assigned:", manifest["expected_count"])

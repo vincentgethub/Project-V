@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.mutation_fingerprints import BASE_COMMIT, BASE_COMMIT_URL, read_map, require
-from scripts.mutation_inventory import EXPECTED_TOTAL
+from scripts.mutation_inventory import expected_total
 
 PARENTS_PATH = "config/mutation-parent-jobs.json"
 COUNTS_PATH = "config/mutation-child-counts.json"
@@ -249,11 +249,12 @@ def build_split(root: Path) -> dict[str, Any]:
             )
     require(len(children) == 135 and all(row["ids"] for row in children), "135 nonempty jobs")
     keys = [key for row in children for key in row["ids"]]
-    require(len(keys) == len(set(keys)) == EXPECTED_TOTAL, "current exactly-once inventory")
+    total = expected_total(root)
+    require(len(keys) == len(set(keys)) == total, "current exactly-once inventory")
     return {
         "schema_version": 2,
         "generator_version": "3.8.0",
-        "expected_total": EXPECTED_TOTAL,
+        "expected_total": total,
         "shards": children,
     }
 
@@ -289,7 +290,7 @@ def prove_child_ownership(root: Path, data: dict[str, Any]) -> dict[str, Any]:
     return {
         "parents": rows,
         "jobs": 135,
-        "assigned": EXPECTED_TOTAL,
+        "assigned": expected_total(root),
         "matched_owner_moves": 0,
         "missing": 0,
         "duplicates": 0,
@@ -313,7 +314,7 @@ def main() -> int:
             (root / SPLIT_PATH).write_bytes(content)
         proof = prove_child_ownership(root, json.loads(content))
         print(
-            f"Child partition proof PASS: 63 parents; 135 nonempty children; {EXPECTED_TOTAL} IDs exactly once; matched owner moves:",
+            f"Child partition proof PASS: 63 parents; 135 nonempty children; {expected_total(root)} IDs exactly once; matched owner moves:",
             proof["matched_owner_moves"],
         )
         return 0
