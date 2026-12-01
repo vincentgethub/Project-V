@@ -32,7 +32,8 @@ def test_C1_R1_the_135_normal_children_and_the_base_selection_are_unchanged() ->
     shards = load_shards(ROOT / "config/mutation-shards.json")
     assert len(shards) == 135 and len(BASE_SELECTION) == 17 and FENCE not in BASE_SELECTION
     assert all(
-        FENCE not in shard.additional_tests and LEDGER not in shard.additional_tests for shard in shards
+        FENCE not in shard.additional_tests and LEDGER not in shard.additional_tests
+        for shard in shards
     )
     assert all(FENCE not in tests and LEDGER not in tests for tests in ADDITIONS.values())
 
