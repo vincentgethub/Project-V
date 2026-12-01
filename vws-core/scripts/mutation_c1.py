@@ -12,7 +12,6 @@ import functools
 import hashlib
 import io
 import json
-import math
 import os
 import re
 import sys
@@ -28,11 +27,8 @@ EXTRA_PATH = "config/mutation-c1-extra-ids.json"
 # SHA-256 of EXTRA_PATH: the pilot-pool IDs that lost their exception (reviewed, never edited by hand).
 EXTRA_SHA256 = "sha256:dcfc03684f8b43294c9bc6572c93c236eb55973ad1eb18e7b4a38675a3a69b57"
 RESULTS = "build/mutation-results"
-# Measured: the slowest executor children in runs 44306742137 and 44234757576 needed about 1.9 to 1.95
-# minutes per assigned ID including job setup (lower bounds: those jobs hit the 120 minute limit).
-MINUTES_PER_ID = 2.0
 LIMIT_MINUTES = 100.0
-MAX_CHUNK = math.floor(LIMIT_MINUTES / MINUTES_PER_ID)
+MAX_CHUNK = 50
 # R1: C1 selects these tests in addition to its home shard's, listed first. test_attempt_fence.py is the only existing file
 # that reaches the abandoned-attempt code (run 46207424790: 55 "no tests" rows and many survivors there);
 # test_executor_transport_ledger.py holds the exact-type, exact-message kill tests for the transport ledger. The 135 normal
@@ -41,11 +37,99 @@ C1_ADDITIONAL_TESTS: tuple[str, ...] = (
     "backend/tests/test_executor_transport_ledger.py",
     "backend/tests/test_attempt_fence.py",
 )
+# Measured-overhead model (replaces the flat 2.0 minutes per ID, which ignored a fixed 23-45 minute overhead per chunk and
+# the 9 minute test_attempt_fence.py pass). Worst-case minutes of a chunk =
+#   SETUP + HOME_PASS (stats + clean + forced-fail of the home selection) + EXTRA_PASSES x sum(TEST_PASS of the C1 files)
+#   + sum over its IDs of max(MIN_ID_MINUTES, WORKER_FACTOR x MUTANT_SECONDS[function] / 60).
+# Sources: CI run 46207424790 (c1-1..c1-5 audit files: F0 max 45.3 = SETUP + HOME_PASS, b max 0.448 = (job - F0) / mutant sum,
+# per-function mean mutant seconds) and the session-nov30b local post-R1 maxima (258 audit) for the two functions that were
+# "no tests" in CI. test_attempt_fence.py 543 s and the ledger file 33 s per pass were measured in session-dec01a (333).
+SETUP_MINUTES = 3.0
+HOME_PASS_MINUTES = 42.3
+EXTRA_PASSES = 2  # stats and clean; the forced-fail run stops at its first failure
+TEST_PASS_MINUTES: dict[str, float] = {
+    "backend/tests/test_executor_transport_ledger.py": 0.55,
+    "backend/tests/test_attempt_fence.py": 9.05,
+}
+WORKER_FACTOR = 0.45
+MIN_ID_MINUTES = 0.5
+# Seconds per executed mutant by source function. _submit was never measured (c1-6/c1-7 hit the 120 minute cap; the lower bound
+# derived from c1-7 is 252 s): 263 s is used and must be replaced by the first measured C1 run of those IDs.
+MUTANT_SECONDS: dict[str, int] = {
+    "__init__": 3,
+    "_cancel_and_poll": 343,
+    "_confirm_abandoned_submit": 263,
+    "_durable_transport_proof": 123,
+    "_finalize_entry_cancellation": 56,
+    "_journaled_stop_repair": 685,
+    "_lookup": 110,
+    "_lookup_after_attempt": 58,
+    "_outcome": 569,
+    "_read_bound": 335,
+    "_record_transport": 11,
+    "_submit": 263,
+}
 ROW_FIELDS = ("id", "fingerprint", "line", "operator", "mutated_text", "reason", "killing_test")
 
 
 def source_function(key: str) -> str:
     return key.rsplit("__mutmut_", 1)[0]
+
+
+def function_name(key: str) -> str:
+    return source_function(key).rsplit("ǁ", 1)[-1]
+
+
+def fixed_overhead(tests: tuple[str, ...]) -> float:
+    """Minutes every chunk costs before its first mutant: setup, the home passes and the extra C1 file passes."""
+    require(
+        set(C1_ADDITIONAL_TESTS) <= set(TEST_PASS_MINUTES),
+        "C1 test file without a measured pass time",
+    )
+    extra = sum(TEST_PASS_MINUTES[path] for path in C1_ADDITIONAL_TESTS if path in tests)
+    return round(SETUP_MINUTES + HOME_PASS_MINUTES + EXTRA_PASSES * extra, 3)
+
+
+def id_minutes(key: str) -> float:
+    name = function_name(key)
+    require(name in MUTANT_SECONDS, "C1 function without a measured mutant time: " + name)
+    return round(max(MIN_ID_MINUTES, WORKER_FACTOR * MUTANT_SECONDS[name] / 60), 3)
+
+
+def chunk_minutes(tests: tuple[str, ...], ids: list[str]) -> float:
+    return round(fixed_overhead(tests) + sum(id_minutes(key) for key in ids), 3)
+
+
+def fill(keys: list[str], tests: tuple[str, ...], budget: float) -> list[list[str]]:
+    """Contiguous greedy fill: at most MAX_CHUNK IDs and at most `budget` worst-case minutes per chunk."""
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    for key in keys:
+        if current and (
+            len(current) == MAX_CHUNK or chunk_minutes(tests, [*current, key]) > budget + 1e-9
+        ):
+            chunks.append(current)
+            current = []
+        current.append(key)
+    chunks.append(current)
+    return chunks
+
+
+def split(keys: list[str], tests: tuple[str, ...]) -> list[list[str]]:
+    """Fewest chunks that fit LIMIT_MINUTES, then the smallest worst chunk (balanced), in the tool's own ID order."""
+    require(
+        all(chunk_minutes(tests, [key]) <= LIMIT_MINUTES for key in keys),
+        "a single C1 ID exceeds the chunk limit",
+    )
+    fewest = len(fill(keys, tests, LIMIT_MINUTES))
+    low, high = 0, round(LIMIT_MINUTES * 10)
+    while low < high:
+        middle = (low + high) // 2
+        if len(fill(keys, tests, middle / 10)) <= fewest:
+            high = middle
+        else:
+            low = middle + 1
+    return fill(keys, tests, low / 10)
 
 
 def native_number(key: str) -> int:
@@ -83,7 +167,7 @@ def cached_plan(root: Path) -> str:
 
 
 def plan(root: Path) -> dict[str, Any]:
-    """Balanced contiguous chunks per (paths, additional tests) group, each projected <= the limit."""
+    """Contiguous chunks per (paths, additional tests) group, each projected (worst case) <= the limit."""
     new, extra = target_ids(root)
     target = new | extra
     shards = load_shards(root / "config/mutation-shards.json")
@@ -99,13 +183,7 @@ def plan(root: Path) -> dict[str, Any]:
         groups[home[key].paths, C1_ADDITIONAL_TESTS + home[key].additional_tests].append(key)
     chunks: list[dict[str, Any]] = []
     for (paths, tests), keys in sorted(groups.items()):
-        count = math.ceil(len(keys) / MAX_CHUNK)
-        base, rest = divmod(len(keys), count)
-        start = 0
-        for index in range(count):
-            size = base + (1 if index < rest else 0)
-            ids = keys[start : start + size]
-            start += size
+        for ids in split(keys, tests):
             chunks.append(
                 {
                     "chunk": "c1-" + str(len(chunks) + 1),
@@ -113,14 +191,27 @@ def plan(root: Path) -> dict[str, Any]:
                     "paths": list(paths),
                     "additional_tests": list(tests),
                     "count": len(ids),
-                    "projected_minutes": round(len(ids) * MINUTES_PER_ID, 1),
+                    "overhead_minutes": round(fixed_overhead(tests), 1),
+                    "projected_minutes": round(chunk_minutes(tests, ids), 1),
                     "ids": ids,
                 }
             )
+    require(
+        all(c["projected_minutes"] <= LIMIT_MINUTES and c["count"] <= MAX_CHUNK for c in chunks),
+        "C1 chunk over the limit",
+    )
     return {
         "schema_version": 1,
         "base_commit_url": BASE_COMMIT_URL,
-        "minutes_per_id": MINUTES_PER_ID,
+        "model": {
+            "setup_minutes": SETUP_MINUTES,
+            "home_pass_minutes": HOME_PASS_MINUTES,
+            "extra_passes": EXTRA_PASSES,
+            "test_pass_minutes": TEST_PASS_MINUTES,
+            "worker_factor": WORKER_FACTOR,
+            "min_id_minutes": MIN_ID_MINUTES,
+            "mutant_seconds": MUTANT_SECONDS,
+        },
         "limit_minutes": LIMIT_MINUTES,
         "new_rows": len(new),
         "extra_ids": len(extra),
@@ -279,6 +370,15 @@ def main() -> int:
                 "max projected minutes",
                 max(c["projected_minutes"] for c in data["chunks"]),
             )
+            for chunk in data["chunks"]:
+                print(
+                    "  ",
+                    chunk["chunk"],
+                    chunk["count"],
+                    "IDs",
+                    chunk["projected_minutes"],
+                    "min worst case",
+                )
         elif mode == "rows":
             name = os.environ["VWS_MUTATION_SHARD"]
             rows = chunk_rows(root, name)

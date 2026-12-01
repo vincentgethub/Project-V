@@ -40,6 +40,19 @@ jobs:
           - c1-5
           - c1-6
           - c1-7
+          - c1-8
+          - c1-9
+          - c1-10
+          - c1-11
+          - c1-12
+          - c1-13
+          - c1-14
+          - c1-15
+          - c1-16
+          - c1-17
+          - c1-18
+          - c1-19
+          - c1-20
     defaults:
       run:
         working-directory: vws-core

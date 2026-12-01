@@ -47,7 +47,8 @@ def test_C1_target_is_every_new_row_plus_the_pinned_extras_and_chunks_stay_under
     ids = [key for chunk in plan["chunks"] for key in chunk["ids"]]
     assert len(ids) == len(set(ids)) == plan["target"] == 310 and set(ids) == new | extra
     assert all(
-        chunk["projected_minutes"] == round(chunk["count"] * c1.MINUTES_PER_ID, 1)
+        chunk["projected_minutes"]
+        == round(c1.chunk_minutes(tuple(chunk["additional_tests"]), chunk["ids"]), 1)
         and chunk["projected_minutes"] <= c1.LIMIT_MINUTES
         for chunk in plan["chunks"]
     )

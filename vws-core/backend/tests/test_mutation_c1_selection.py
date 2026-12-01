@@ -14,7 +14,7 @@ LEDGER = "backend/tests/test_executor_transport_ledger.py"
 def test_C1_R1_the_attempt_fence_tests_are_added_to_every_chunk_selection_and_exist() -> None:
     assert c1.C1_ADDITIONAL_TESTS == (LEDGER, FENCE)
     chunks = json.loads((ROOT / c1.CHUNKS_PATH).read_text(encoding="utf-8"))["chunks"]
-    assert len(chunks) == 7
+    assert len(chunks) == 20
     for chunk in chunks:
         assert tuple(chunk["additional_tests"][:2]) == (LEDGER, FENCE)
         assert chunk["additional_tests"].count(FENCE) == 1
@@ -39,4 +39,7 @@ def test_C1_R1_the_135_normal_children_and_the_base_selection_are_unchanged() ->
 
 
 def test_C1_R1_the_caps_are_unchanged() -> None:
-    assert (c1.MAX_CHUNK, c1.LIMIT_MINUTES, c1.MINUTES_PER_ID) == (50, 100.0, 2.0)
+    assert (c1.MAX_CHUNK, c1.LIMIT_MINUTES) == (50, 100.0)
+    assert not hasattr(
+        c1, "MINUTES_PER_ID"
+    )  # replaced by the measured-overhead model, see test_mutation_c1_model.py
