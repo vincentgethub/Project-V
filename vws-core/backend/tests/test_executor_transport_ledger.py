@@ -478,78 +478,6 @@ LOOKUP_UNAVAILABLE = "Client-ID lookup is unavailable; never retry this intent"
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_LOOK_1_a_known_client_id_is_looked_up_bound_and_returned(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    built, client, _entry, old_stop = await held_position(harness)
-    try:
-        seen = spy_context(built, monkeypatch)
-        before = len(client.lookups)
-        known = next(iter(client.orders))
-        found = await completed_async(built._lookup(known))
-        assert isinstance(found, BrokerOrder)
-        assert found.client_order_id == known
-        assert client.lookups[before:] == [known]
-        assert seen == [known]
-    finally:
-        await built.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_LOOK_2_an_unknown_client_id_is_a_verified_404_and_returns_none(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    built, client, _entry, _old_stop = await held_position(harness)
-    try:
-        seen = spy_context(built, monkeypatch)
-        before = len(client.lookups)
-        assert await completed_async(built._lookup("vws-context-probe")) is None
-        assert client.lookups[before:] == ["vws-context-probe"]
-        assert seen == ["vws-context-probe"]
-    finally:
-        await built.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_LOOK_3_a_transport_failure_is_the_static_unavailable_refusal(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    built, client, _entry, old_stop = await held_position(harness)
-    try:
-
-        def unavailable(client_id: str) -> dict[str, Any]:
-            raise TimeoutError("lookup transport canary")
-
-        monkeypatch.setattr(client, "get_order_by_client_id", unavailable)
-        got = await captured_async(built._lookup(old_stop.client_order_id))
-        assert type(got) is ProviderError
-        assert str(got) == LOOKUP_UNAVAILABLE
-        assert got.__cause__ is None and got.__suppress_context__ is True
-        assert harness.state.current() != SystemState.HALTED
-    finally:
-        await built.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_LOOK_4_a_lookup_that_returns_another_order_is_refused(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    built, client, entry, old_stop = await held_position(harness)
-    try:
-        other = client.orders[entry.client_order_id]
-        monkeypatch.setattr(client, "get_order_by_client_id", lambda client_id: other)
-        got = await captured_async(built._lookup(old_stop.client_order_id))
-        assert type(got) is ReconciliationError
-        assert str(got) == "Client-ID lookup returned another order"
-    finally:
-        await built.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("harness", [AUTO], indirect=True)
 async def test_CTX_2_read_bound_and_cancel_bind_the_instruction_client_id(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -647,30 +575,6 @@ async def test_CAS_2_a_broker_order_contradicts_the_proof_with_exact_evidence_an
         assert sent == [(NOT_ENTERED_NOTICE.format(env=built.environment), True, old_stop.order_id)]
     finally:
         await built.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_READ_2_a_previously_bound_order_that_disappears_is_refused_with_its_cause(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    built, client, _entry, old_stop = await held_position(harness)
-    try:
-        assert isinstance(await completed_async(built._read_bound(old_stop)), BrokerOrder)
-
-        def gone(order_id: object, filter: object = None) -> dict[str, Any]:
-            raise TimeoutError("bound read canary")
-
-        monkeypatch.setattr(client, "get_order_by_id", gone)
-        got = await captured_async(built._read_bound(old_stop))
-        assert type(got) is ReconciliationError
-        assert str(got) == "Previously bound broker order disappeared"
-        assert type(got.__cause__) is TimeoutError and str(got.__cause__) == "bound read canary"
-    finally:
-        await built.close()
-
-
-# ---- __init__ recorder wiring (alpaca_executor.py:662-664) ----
 
 
 @pytest.mark.asyncio
@@ -840,5 +744,131 @@ async def test_JSR_3_standalone_repair_selects_the_approved_stop_and_a_completed
         assert rebased["standalone"] is True
         assert rebased["new_client_id"] == "vws-j-" + rebased["repair_id"] + "-new"
         assert rebased["old_client_id"] == "vws-j-" + rebased["repair_id"] + "-old"
+    finally:
+        await built.close()
+
+
+async def journaled_with_order(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AlpacaExecutor, PhysicalPaperBroker, ExecutionOrderRecord, dict[str, Any]]:
+    """A journaled ENTRY intent plus the fake broker's own order for it, without enter() or any outcome."""
+    client = PhysicalPaperBroker(h)
+    built, intent, request, _guard = await prepared_submit(h, client, monkeypatch)
+    raw = client._submit_paper(request)
+    return built, client, intent, raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_LOOK_1_a_known_client_id_is_looked_up_bound_and_returned(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, intent, _raw = await journaled_with_order(harness, monkeypatch)
+    try:
+        seen = spy_context(built, monkeypatch)
+        before = len(client.lookups)
+        found = await completed_async(built._lookup(intent.client_order_id))
+        assert isinstance(found, BrokerOrder)
+        assert found.client_order_id == intent.client_order_id
+        assert client.lookups[before:] == [intent.client_order_id]
+        assert seen == [intent.client_order_id]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_LOOK_2_an_unknown_client_id_is_a_verified_404_and_returns_none(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, _intent, _raw = await journaled_with_order(harness, monkeypatch)
+    try:
+        seen = spy_context(built, monkeypatch)
+        before = len(client.lookups)
+        assert await completed_async(built._lookup("vws-context-probe")) is None
+        assert client.lookups[before:] == ["vws-context-probe"]
+        assert seen == ["vws-context-probe"]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_LOOK_3_a_transport_failure_is_the_static_unavailable_refusal(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, intent, _raw = await journaled_with_order(harness, monkeypatch)
+    try:
+
+        def unavailable(client_id: str) -> dict[str, Any]:
+            raise TimeoutError("lookup transport canary")
+
+        monkeypatch.setattr(client, "get_order_by_client_id", unavailable)
+        got = await captured_async(built._lookup(intent.client_order_id))
+        assert type(got) is ProviderError
+        assert str(got) == LOOKUP_UNAVAILABLE
+        assert got.__cause__ is None and got.__suppress_context__ is True
+        assert harness.state.current() != SystemState.HALTED
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_LOOK_4_a_lookup_that_returns_another_order_is_refused(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, _intent, raw = await journaled_with_order(harness, monkeypatch)
+    try:
+        monkeypatch.setattr(client, "get_order_by_client_id", lambda client_id: raw)
+        got = await captured_async(built._lookup("vws-another-client-id"))
+        assert type(got) is ReconciliationError
+        assert str(got) == "Client-ID lookup returned another order"
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_READ_1_an_entry_is_read_bound_observed_and_its_stop_child_is_proved(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, _client, intent, _raw = await journaled_with_order(harness, monkeypatch)
+    try:
+        seen = spy_context(built, monkeypatch)
+        parent = await completed_async(built._read_bound(intent))
+        assert isinstance(parent, BrokerOrder)
+        assert parent.client_order_id == intent.client_order_id
+        assert seen == [intent.client_order_id]
+        observed = evidence(harness, "EXECUTION_ORDER_OBSERVED")
+        names = [row["broker_order"]["client_order_id"] for row in observed]
+        assert names[0] == intent.client_order_id and len(names) == 3
+        assert all(name.startswith("generated-") for name in names[1:])
+        stop = next(row for row in built._instructions() if row.role == "STOP")
+        child = await completed_async(built._read_bound(stop))
+        assert isinstance(child, BrokerOrder)
+        assert child.client_order_id == stop.client_order_id
+        assert child.parent_id == parent.order_id
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_READ_2_a_previously_bound_order_that_disappears_is_refused_with_its_cause(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, intent, _raw = await journaled_with_order(harness, monkeypatch)
+    try:
+        assert isinstance(await completed_async(built._read_bound(intent)), BrokerOrder)
+
+        def gone(order_id: object, filter: object = None) -> dict[str, Any]:
+            raise TimeoutError("bound read canary")
+
+        monkeypatch.setattr(client, "get_order_by_id", gone)
+        got = await captured_async(built._read_bound(intent))
+        assert type(got) is ReconciliationError
+        assert str(got) == "Previously bound broker order disappeared"
+        assert type(got.__cause__) is TimeoutError and str(got.__cause__) == "bound read canary"
     finally:
         await built.close()
