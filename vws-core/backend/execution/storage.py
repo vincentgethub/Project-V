@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.core.clock import ensure_utc
@@ -113,12 +113,16 @@ def filled_quantity(session: Session, execution_id: UUID, *, before_seq: int | N
 
 def held_quantity(session: Session, entry_id: UUID, *, before_seq: int | None = None) -> int:
     bought = filled_quantity(session, entry_id, before_seq=before_seq)
-    children = session.scalars(
-        select(ExecutionOrderRecord).where(
-            ExecutionOrderRecord.parent_execution_id == entry_id,
-        )
+    # One aggregate over the direct children instead of one fills query per child order.
+    children = select(ExecutionOrderRecord.id).where(
+        ExecutionOrderRecord.parent_execution_id == entry_id,
     )
-    return bought - sum(filled_quantity(session, row.id, before_seq=before_seq) for row in children)
+    sold = select(func.coalesce(func.sum(ExecutionFillRecord.qty), 0)).where(
+        ExecutionFillRecord.execution_order_id.in_(children)
+    )
+    if before_seq is not None:
+        sold = sold.where(ExecutionFillRecord.seq < before_seq)
+    return bought - session.execute(sold).scalar_one()
 
 
 def entry_filled_quantity(session: Session, order_id: UUID) -> int:
