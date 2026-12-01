@@ -903,3 +903,60 @@ async def test_JSR_6_a_rejected_new_stop_cancels_it_and_restores_the_old_level(
         assert sent[-1]["stop_price"] == f"{plan.old_stop:.2f}"
     finally:
         await built.close()
+
+
+def seeded_order(h: Harness, client: PhysicalPaperBroker, client_id: str) -> dict[str, Any]:
+    """A broker order the fake already holds, written by hand: no admission, no enter(), no journal."""
+    raw: dict[str, Any] = {
+        "id": str(uuid4()),
+        "client_order_id": client_id,
+        "symbol": "AAPL",
+        "side": "buy",
+        "type": "limit",
+        "qty": "1",
+        "filled_qty": "0",
+        "status": "new",
+        "time_in_force": "day",
+        "order_class": "simple",
+        "limit_price": "10.00",
+        "submitted_at": h.clock.now().isoformat(),
+        "legs": None,
+    }
+    client.orders[client_id] = raw
+    return raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_LOOK_5_a_direct_lookup_without_enter_returns_the_exact_broker_order(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = PhysicalPaperBroker(harness)
+    built = executor(harness, client)
+    try:
+        raw = seeded_order(harness, client, "vws-direct-1")
+        seen = spy_context(built, monkeypatch)
+        found = await completed_async(built._lookup("vws-direct-1"))
+        assert isinstance(found, BrokerOrder)
+        assert found.client_order_id == "vws-direct-1"
+        assert str(found.order_id) == raw["id"]
+        assert client.lookups == ["vws-direct-1"]
+        assert seen == ["vws-direct-1"]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_LOOK_6_a_direct_lookup_of_an_unknown_id_is_a_verified_404_and_returns_none(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = PhysicalPaperBroker(harness)
+    built = executor(harness, client)
+    try:
+        seen = spy_context(built, monkeypatch)
+        assert await completed_async(built._lookup("vws-direct-missing")) is None
+        assert client.lookups == ["vws-direct-missing"]
+        assert seen == ["vws-direct-missing"]
+    finally:
+        await built.close()
