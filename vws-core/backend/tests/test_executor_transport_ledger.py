@@ -462,3 +462,84 @@ async def test_CTX_2_read_bound_and_cancel_bind_the_instruction_client_id(
         assert len(seen) >= 2 and set(seen) == {old_stop.client_order_id}
     finally:
         await built.close()
+
+
+# ---- _confirm_abandoned_submit (alpaca_executor.py:978-1006) ----
+
+NOT_ENTERED_NOTICE = (
+    "{env} · HALTED: durable never-entered proof contradicts a broker order; "
+    "protection repair refused; inspect broker urgently."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_CAS_1_without_a_broker_order_the_submit_is_recorded_not_sent_and_halted(
+    harness: Harness,
+) -> None:
+    built, entry = await entered(harness)
+    try:
+        notices = HaltNotices()
+        harness.state.notifier.delegate = notices
+        proof = abandoned(entry.client_order_id)
+        got = await captured_async(
+            built._confirm_abandoned_submit(entry, proof, None, ProviderError("canary"))
+        )
+        assert got is None
+        assert evidence(harness, "EXECUTION_SUBMIT_OUTCOME")[-1] == {
+            "execution_order_id": str(entry.id),
+            "account_id": built.modes.account_id,
+            "environment": built.environment,
+            "outcome": "NOT_SENT",
+            "error_type": "ProviderError",
+            "reason": "fenced before transport",
+        }
+        assert harness.state.current() == SystemState.HALTED
+        assert notices.calls == [("HALTED", "fenced before transport")]
+        assert evidence(harness, "EXECUTION_ATTEMPT_CONTRADICTION") == ()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_CAS_2_a_broker_order_contradicts_the_proof_with_exact_evidence_and_notice(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, _client, _entry, old_stop = await held_position(harness)
+    try:
+        broker = await captured_async(built._read_bound(old_stop))
+        assert isinstance(broker, BrokerOrder)
+        notices = HaltNotices()
+        harness.state.notifier.delegate = notices
+        sent: list[tuple[str, bool, object]] = []
+
+        async def notice(text: str, urgent: bool, order_id: object) -> None:
+            sent.append((text, urgent, order_id))
+
+        monkeypatch.setattr(built, "_trade_notice", notice)
+        proof = abandoned(old_stop.client_order_id)
+        got = await captured_async(
+            built._confirm_abandoned_submit(old_stop, proof, broker, ProviderError("canary"))
+        )
+        assert type(got) is DataIntegrityError
+        assert str(got) == "Broker order contradicts never-entered evidence; no restoration"
+        saved = evidence(harness, "EXECUTION_ATTEMPT_CONTRADICTION")[-1]
+        assert {key: value for key, value in saved.items() if key != "timestamp"} == {
+            "attempt_id": str(proof.attempt_id),
+            "client_order_id": old_stop.client_order_id,
+            "account_id": built.modes.account_id,
+            "environment": built.environment,
+            "state": TransportState.ABANDONED.value,
+            "reason": "timeout",
+            "never_entered_transport": True,
+            "broker_order_id": str(broker.order_id),
+        }
+        outcome = evidence(harness, "EXECUTION_SUBMIT_OUTCOME")[-1]
+        assert outcome["outcome"] == "ERROR" and outcome["error_type"] == "ProviderError"
+        assert "reason" not in outcome
+        assert harness.state.current() == SystemState.HALTED
+        assert notices.calls[-1] == ("HALTED", "Broker order contradicts durable never-sent proof")
+        assert sent == [(NOT_ENTERED_NOTICE.format(env=built.environment), True, old_stop.order_id)]
+    finally:
+        await built.close()
