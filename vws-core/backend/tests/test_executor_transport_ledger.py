@@ -872,3 +872,34 @@ async def test_READ_2_a_previously_bound_order_that_disappears_is_refused_with_i
         assert type(got.__cause__) is TimeoutError and str(got.__cause__) == "bound read canary"
     finally:
         await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_6_a_rejected_new_stop_cancels_it_and_restores_the_old_level(
+    harness: Harness,
+) -> None:
+    built, client, entry = await raise_entered(harness)
+    try:
+        await raise_target_filled(harness, built, client)
+        plan = await raise_plan(harness, built, entry)
+        await built._cancel_sells(entry)
+        client.raise_fault = "reject-once"
+        before = len(client.posts)
+        level, journal = await completed_async(
+            built._journaled_stop_repair(
+                entry, entry.qty, plan.old_stop, plan.new_stop, approval=plan
+            )
+        )
+        raise_hex = plan.raise_id.hex
+        assert level == plan.old_stop
+        assert steps(harness) == [None, "CANCEL", "SUBMIT", "CANCEL_NEW", "RESTORE"]
+        assert journal["step"] == "RESTORE"
+        sent = client.posts[before:]
+        assert [post["client_order_id"] for post in sent] == [
+            "vws-m-" + raise_hex,
+            "vws-m-" + raise_hex + "-r",
+        ]
+        assert sent[-1]["stop_price"] == f"{plan.old_stop:.2f}"
+    finally:
+        await built.close()
