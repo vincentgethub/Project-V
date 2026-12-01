@@ -7,6 +7,7 @@ No SDK retries or money-movement route is enabled. MANUAL never imports this.
 
 import asyncio
 import hmac
+import json
 import re
 import ssl
 from collections.abc import Awaitable, Callable, Mapping
@@ -32,7 +33,7 @@ from alpaca.trading.requests import (
 from alpaca.trading.stream import TradingStream
 from pydantic import ConfigDict, Field, model_validator
 from requests import Session
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session as DatabaseSession
 
 from backend.agents.fundamentals import compute_fundamentals, framework_allows
@@ -912,7 +913,7 @@ class AlpacaExecutor:
         self.state.ledger.append(
             SecurityEvent,
             kind="EXECUTION_SUBMIT_OUTCOME",
-            detail=checked.model_dump(mode="json", exclude_none=True),
+            detail=json.loads(checked.model_dump_json(exclude_none=True)),
         )
         if outcome not in {"ACCEPTED", "NOT_SENT"}:
             failures = 0
@@ -960,20 +961,20 @@ class AlpacaExecutor:
         # never-entered record must actually exist in this executor's ledger.
         with DatabaseSession(self.state.engine) as session:
             saved = session.scalar(
-                select(SecurityEvent.id)
-                .where(
-                    SecurityEvent.kind == "EXECUTION_ATTEMPT_ABANDONED",
-                    SecurityEvent.detail["attempt_id"].as_string() == str(proof.attempt_id),
-                    SecurityEvent.detail["client_order_id"].as_string()
-                    == instruction.client_order_id,
-                    SecurityEvent.detail["account_id"].as_string() == self.modes.account_id,
-                    SecurityEvent.detail["environment"].as_string() == self.environment,
-                    SecurityEvent.detail["state"].as_string() == "ABANDONED",
-                    SecurityEvent.detail["never_entered_transport"].as_boolean().is_(True),
+                select(
+                    exists().where(
+                        SecurityEvent.kind == "EXECUTION_ATTEMPT_ABANDONED",
+                        SecurityEvent.detail["attempt_id"].as_string() == str(proof.attempt_id),
+                        SecurityEvent.detail["client_order_id"].as_string()
+                        == instruction.client_order_id,
+                        SecurityEvent.detail["account_id"].as_string() == self.modes.account_id,
+                        SecurityEvent.detail["environment"].as_string() == self.environment,
+                        SecurityEvent.detail["state"].as_string() == "ABANDONED",
+                        SecurityEvent.detail["never_entered_transport"].as_boolean().is_(True),
+                    )
                 )
-                .limit(1)
             )
-        return proof if saved is not None else None
+        return proof if saved is True else None
 
     async def _confirm_abandoned_submit(
         self,
@@ -2614,18 +2615,18 @@ class AlpacaExecutor:
         try:
             with DatabaseSession(self.state.engine) as session:
                 contradiction = session.scalar(
-                    select(SecurityEvent)
-                    .where(
-                        SecurityEvent.kind == "EXECUTION_ATTEMPT_CONTRADICTION",
-                        SecurityEvent.detail["account_id"].as_string() == self.modes.account_id,
-                        SecurityEvent.detail["environment"].as_string() == self.environment,
-                        SecurityEvent.detail["client_order_id"]
-                        .as_string()
-                        .in_((journal["new_client_id"], journal["old_client_id"])),
+                    select(
+                        exists().where(
+                            SecurityEvent.kind == "EXECUTION_ATTEMPT_CONTRADICTION",
+                            SecurityEvent.detail["account_id"].as_string() == self.modes.account_id,
+                            SecurityEvent.detail["environment"].as_string() == self.environment,
+                            SecurityEvent.detail["client_order_id"]
+                            .as_string()
+                            .in_((journal["new_client_id"], journal["old_client_id"])),
+                        )
                     )
-                    .limit(1)
                 )
-            if contradiction is not None:
+            if contradiction is True:
                 raise DataIntegrityError(
                     "Durable transport contradiction requires operator review; no restoration"
                 )
