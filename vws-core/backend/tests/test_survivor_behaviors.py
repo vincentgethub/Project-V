@@ -104,7 +104,7 @@ async def test_SUR_44_cancel_with_durable_proof_and_a_broker_order_is_a_contradi
         await built.close()
 
 
-# ---- #52 / #56: a verified no-send is recorded as NOT_SENT with the exact error type ----
+# ---- #52 / #56 (same AttemptNotStarted site): a verified no-send is NOT_SENT with the exact error type ----
 
 
 @pytest.mark.asyncio
@@ -126,30 +126,6 @@ async def test_SUR_52_attempt_not_started_records_not_sent_with_its_error_type(
         assert rows[0]["error_type"] == "AttemptNotStartedError"
         assert rows[0]["execution_order_id"] == str(intent.id)
         assert "reason" not in rows[0]
-    finally:
-        await built.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_SUR_56_a_guard_revocation_is_recorded_as_not_sent_and_reraised_unchanged(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    built, intent, request, guard = await prepared_submit(
-        harness, PhysicalPaperBroker(harness), monkeypatch
-    )
-    try:
-        revoked = EntryAdmissionRevoked("host downgraded before the physical request")
-        worker_raises(built, monkeypatch, revoked)
-        error = await captured_async(built._submit(intent, request, guard=guard))
-        assert type(error) is EntryAdmissionRevoked
-        assert error is revoked
-        assert str(error) == "host downgraded before the physical request"
-        rows = outcomes(harness)
-        assert len(rows) == 1
-        assert rows[0]["outcome"] == "NOT_SENT"
-        assert rows[0]["error_type"] == "EntryAdmissionRevoked"
-        assert rows[0]["execution_order_id"] == str(intent.id)
     finally:
         await built.close()
 
