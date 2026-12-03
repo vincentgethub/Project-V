@@ -27,6 +27,6 @@
     "config/mutation-parent-jobs.json": "sha256:ba21ac54e7589b0e1d57c8bf7dfa978b58964a50dea50cb3354586bcd876e4b0",
     "config/mutation-child-counts.json": "sha256:cdab7861ced0f258264d6d296c0570d2d718ec6f73010fa773ef6bb19d389c59",
     "config/mutation-unapproved-proposals.json": "sha256:38f3e4dfc8d32e82ff4cfd9ff4bce1869eae891daef0b7d2c5399b5fbbc21185",
-    "scripts/check_mutations.py": "sha256:c8dff9f826968cd8e38ffff698e6a2444e4f200618703f41bfe4ecc99ab454d8"
+    "scripts/check_mutations.py": "sha256:63b64ce7da1cfec993d113b9476716032fed3fd1e68fbf14a28102e0bf36c5e8"
   }
 }

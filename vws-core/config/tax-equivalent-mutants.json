@@ -42,6 +42,34 @@
       "approved_on": "2026-10-16",
       "reason": "Individual approval in Pass 4; no other entry is approved.",
       "fingerprint": "sha256:024ffda5a541aa5ac88d875d0655268261646e7bd418115eb6e954ef3c5a4fdd"
+    },
+    {
+      "id": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_33",
+      "approved_by": "owner",
+      "approved_on": "2026-12-02",
+      "reason": "Owner approval per ID, Vincent's item 7 words: \"I approve, per ID, treating _submit #33, #34, #35, and #36 as owner-approved equivalents, with a C1 exemption limited to approved_equivalents() and a negative test, as scoped in the block 21 review. No production source edit.\" Note 7b6d0c08f49f4e7db211c8a89253499e54789a0d522b7116cc56e3ffd4c767e4 item 7; Grok Bot transcript position 3627.",
+      "fingerprint": "sha256:7a86a4635e36f0a814f35f1c6a3f8722137e04fb3592d7ec3da267ab929b5070"
+    },
+    {
+      "id": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_34",
+      "approved_by": "owner",
+      "approved_on": "2026-12-02",
+      "reason": "Owner approval per ID, Vincent's item 7 words: \"I approve, per ID, treating _submit #33, #34, #35, and #36 as owner-approved equivalents, with a C1 exemption limited to approved_equivalents() and a negative test, as scoped in the block 21 review. No production source edit.\" Note 7b6d0c08f49f4e7db211c8a89253499e54789a0d522b7116cc56e3ffd4c767e4 item 7; Grok Bot transcript position 3627.",
+      "fingerprint": "sha256:504d4c9640aec2dc37f4bd58b52f79cb1d7b23d04353490587ba60ca8bcc82ac"
+    },
+    {
+      "id": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_35",
+      "approved_by": "owner",
+      "approved_on": "2026-12-02",
+      "reason": "Owner approval per ID, Vincent's item 7 words: \"I approve, per ID, treating _submit #33, #34, #35, and #36 as owner-approved equivalents, with a C1 exemption limited to approved_equivalents() and a negative test, as scoped in the block 21 review. No production source edit.\" Note 7b6d0c08f49f4e7db211c8a89253499e54789a0d522b7116cc56e3ffd4c767e4 item 7; Grok Bot transcript position 3627.",
+      "fingerprint": "sha256:bb29f9b5363ddb5cc302707595787875da851f9d354527ba5a570ea9d3020459"
+    },
+    {
+      "id": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_36",
+      "approved_by": "owner",
+      "approved_on": "2026-12-02",
+      "reason": "Owner approval per ID, Vincent's item 7 words: \"I approve, per ID, treating _submit #33, #34, #35, and #36 as owner-approved equivalents, with a C1 exemption limited to approved_equivalents() and a negative test, as scoped in the block 21 review. No production source edit.\" Note 7b6d0c08f49f4e7db211c8a89253499e54789a0d522b7116cc56e3ffd4c767e4 item 7; Grok Bot transcript position 3627.",
+      "fingerprint": "sha256:9bd638bf0fbb6e076ef6ab68edff065ecba08c9dd201f0a76bdab75e2324da35"
     }
   ]
 }

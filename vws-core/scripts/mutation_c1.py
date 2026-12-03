@@ -19,6 +19,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from scripts.check_mutations import approved_equivalents
 from scripts.mutation_fingerprints import BASE_COMMIT_URL, mutation_rows, read_map
 from scripts.mutation_inventory import Shard, load_shards, require
 
@@ -361,19 +362,34 @@ def aggregate(root: Path, directory: Path) -> dict[str, Any]:
     require(
         len(ids) == len(set(ids)) and set(ids) == set(new | extra), "C1 rows differ from target"
     )
-    survivors = [row["id"] for row in rows if row["reason"] == "survived"]
+    # Owner-approved equivalents (approved_equivalents(), nothing else) may survive here; every other ID must be an assertion kill.
+    approved = approved_equivalents(root / "config/tax-equivalent-mutants.json")
+    exempt = [
+        row["id"]
+        for row in rows
+        if row["id"] in approved
+        and row["reason"] == "survived"
+        and row["fingerprint"] == fingerprints[row["id"]]
+    ]
+    survivors = [
+        row["id"] for row in rows if row["reason"] == "survived" and row["id"] not in exempt
+    ]
     bad = [
         row["id"]
         for row in rows
-        if row["reason"] != "assertion"
-        or not row["killing_test"]
-        or row["fingerprint"] != fingerprints[row["id"]]
+        if row["id"] not in exempt
+        and (
+            row["reason"] != "assertion"
+            or not row["killing_test"]
+            or row["fingerprint"] != fingerprints[row["id"]]
+        )
     ]
     summary = {
         "target": len(ids),
         "new_rows": len(new),
         "extra_ids": len(extra),
-        "assertion_kills": len(ids) - len(bad),
+        "assertion_kills": len(ids) - len(bad) - len(exempt),
+        "approved_equivalents": sorted(exempt),
         "survivors": sorted(survivors),
         "not_assertion_kills": sorted(bad),
     }
