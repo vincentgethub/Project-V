@@ -219,7 +219,25 @@ def test_OPS_06_aggregate_requires_every_id_and_every_job(
         path.unlink()
     else:
         if fault == "approved":
-            report["records"].update(dict.fromkeys(OWNER_APPROVED_IDS, "survived"))
+            # Each approved ID survives in the report of the job that owns it (the six tax IDs in tax-1,
+            # the four executor _submit IDs in their executor child), never as an unlisted ID elsewhere.
+            owned = OWNER_APPROVED_IDS & set(report["records"])
+            report["records"].update(dict.fromkeys(owned, "survived"))
+            placed = set(owned)
+            for other in sorted(directory.glob("*.json")):
+                if other == path:
+                    continue
+                other_report: dict[str, Any] = json.loads(other.read_text())
+                mine = OWNER_APPROVED_IDS & set(other_report["records"])
+                if not mine:
+                    continue
+                other_report["records"].update(dict.fromkeys(mine, "survived"))
+                for audit in other_report["fingerprint_records"]:
+                    if audit["id"] in mine:
+                        audit["native_status"] = audit["reason"] = "survived"
+                other.write_text(json.dumps(other_report), encoding="utf-8")
+                placed |= mine
+            assert placed == OWNER_APPROVED_IDS and len(placed) == 10
         elif fault == "unlisted":
             report["records"][key] = "survived"
         elif fault in {"no tests", "timeout", "not checked"}:

@@ -55,11 +55,26 @@ def test_C1_target_is_every_new_row_plus_the_pinned_extras_and_chunks_stay_under
     assert c1.verified_chunks(ROOT) == plan["chunks"]
 
 
-def test_C1_extra_id_list_is_hash_pinned(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tamper", ["add_id", "drop_id", "reason", "trailing_byte"])
+def test_C1_extra_id_list_is_hash_pinned(tmp_path: Path, tamper: str) -> None:
+    committed = (ROOT / c1.EXTRA_PATH).read_bytes()
+    data = json.loads(committed)
+    # The untouched committed bytes pass the pin (so a wrong pin or an edited committed list fails here).
     (tmp_path / "config").mkdir()
-    data = json.loads((ROOT / c1.EXTRA_PATH).read_text(encoding="utf-8"))
-    data["ids"] = data["ids"][1:]
-    (tmp_path / c1.EXTRA_PATH).write_text(json.dumps(data, ensure_ascii=True, indent=2) + "\n")
+    (tmp_path / c1.EXTRA_PATH).write_bytes(committed)
+    assert c1.extra_ids(tmp_path) == frozenset(data["ids"])
+    current = sorted(row["new_id"] for row in read_map(ROOT) if row["new_id"] and row["old_id"])
+    if tamper == "add_id":
+        data["ids"] = sorted({*data["ids"], current[0]})
+    elif tamper == "drop_id":  # drop one ID; on an empty list, swap in another existing ID
+        data["ids"] = data["ids"][1:] if data["ids"] else [current[-1]]
+    elif tamper == "reason":
+        data["reason"] = data["reason"] + " (edited)"
+    tampered = (json.dumps(data, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
+    if tamper == "trailing_byte":
+        tampered = committed + b"\n"
+    assert tampered != committed  # every tamper really changes the file; none is a silent no-op
+    (tmp_path / c1.EXTRA_PATH).write_bytes(tampered)
     with pytest.raises(DataIntegrityError, match="C1 extra-ID list hash"):
         c1.extra_ids(tmp_path)
 
