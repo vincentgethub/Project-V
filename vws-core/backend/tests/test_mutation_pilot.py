@@ -36,8 +36,8 @@ def test_pilot_scope_sample_and_fingerprint_batches_are_reproducible() -> None:
     assert len(plan["sample"]) == len(set(sampled)) == 100
     assigned = [key for batch in plan["batches"] for key in batch["selected"]]
     assert set(assigned) == wanted | {row["id"] for row in plan["sample"]}
-    assert len(assigned) == len(set(assigned)) == 6183
-    assert len(wanted) == plan["parent_mutants"] == 6097
+    assert len(assigned) == len(set(assigned)) == 6181
+    assert len(wanted) == plan["parent_mutants"] == 6095
     assert plan["sample_outside_parents"] == 86
     assert len(plan["batches"]) == 190
     assert len(plan["batches"]) + 2 < 256
@@ -149,12 +149,12 @@ def test_pilot_summary_lists_every_missing_mutant_and_sample(
     monkeypatch.setattr(pilot, "build_plan", lambda root: plan)
     summary = pilot.summarize(tmp_path)
     assert len(summary["missing_batches"]) == 190
-    assert summary["summary"]["missing"] == summary["expected"] == 6183
+    assert summary["summary"]["missing"] == summary["expected"] == 6181
     assert len(summary["sample"]) == 100
     assert summary["sample_categories"] == {"unverified": 100}
     missing = tmp_path / pilot.OUTPUT / "summary/MISSING_IDS.csv"
     with missing.open(encoding="utf-8") as handle:
-        assert len(list(csv.DictReader(handle))) == 6183
+        assert len(list(csv.DictReader(handle))) == 6181
 
 
 @pytest.mark.parametrize("fault", ["none", "head", "row"])

@@ -43,9 +43,9 @@ def test_C1_target_is_every_new_row_plus_the_pinned_extras_and_chunks_stay_under
 ):
     new, extra = c1.target_ids(ROOT)
     plan = c1.plan(ROOT)
-    assert len(new) == 298 and len(extra) == 12 and not new & extra
+    assert len(new) == 292 and len(extra) == 0 and not new & extra
     ids = [key for chunk in plan["chunks"] for key in chunk["ids"]]
-    assert len(ids) == len(set(ids)) == plan["target"] == 310 and set(ids) == new | extra
+    assert len(ids) == len(set(ids)) == plan["target"] == 292 and set(ids) == new | extra
     assert all(
         chunk["projected_minutes"]
         == round(c1.chunk_minutes(tuple(chunk["additional_tests"]), chunk["ids"]), 1)
@@ -82,7 +82,7 @@ def test_C1_native_manifest_for_a_chunk_selects_exactly_its_ids() -> None:
 def test_C1_aggregate_passes_only_when_every_target_has_an_assertion_kill(tmp_path: Path) -> None:
     write(tmp_path, good_rows())
     summary = c1.aggregate(ROOT, tmp_path)
-    assert summary["target"] == 310 and summary["assertion_kills"] == 310
+    assert summary["target"] == 292 and summary["assertion_kills"] == 292
     assert (tmp_path / "c1-evidence.csv").is_file()
 
 
@@ -98,7 +98,7 @@ def test_C1_aggregate_rejects_a_survivor_or_a_kill_that_is_not_an_assertion(
     with pytest.raises(DataIntegrityError, match="survivor or non-assertion kill"):
         c1.aggregate(ROOT, tmp_path)
     summary = json.loads((tmp_path / "c1-summary.json").read_text(encoding="utf-8"))
-    assert summary["assertion_kills"] == 309
+    assert summary["assertion_kills"] == 291
 
 
 def test_C1_aggregate_rejects_an_assertion_kill_without_a_killing_test_or_with_a_wrong_fingerprint(

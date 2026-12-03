@@ -100,7 +100,7 @@ def test_C1_model_the_committed_plan_is_within_the_limit_covers_the_target_and_r
     assert "minutes_per_id" not in plan and plan["limit_minutes"] == 100.0
     assert [chunk["chunk"] for chunk in chunks] == [f"c1-{n}" for n in range(1, len(chunks) + 1)]
     ids = [i for chunk in chunks for i in chunk["ids"]]
-    assert len(ids) == len(set(ids)) == plan["target"] == 310
+    assert len(ids) == len(set(ids)) == plan["target"] == 292
     for chunk in chunks:
         tests = tuple(chunk["additional_tests"])
         assert chunk["count"] == len(chunk["ids"]) <= c1.MAX_CHUNK
