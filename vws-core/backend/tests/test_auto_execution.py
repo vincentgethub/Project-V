@@ -1162,3 +1162,253 @@ async def test_AX_31_reconciliation_faults_and_bad_fills_halt(harness: Harness, 
     assert h.state.current() == SystemState.HALTED
     assert len(client.posts) == 1
     h.state.ledger.verify_chain()
+
+
+# ---- Alt A (plan 500, Ideas block 20 review): NEW kill tests in this BASE-selected file. ----
+# Additions only; function-local imports only; nothing imported from test files outside
+# BASE_SELECTION; no existing test body reused. These tests are intentionally independent of
+# test_executor_transport_ledger.py (which normal mutation children do not select), so they are
+# not duplicates. Every call under test goes through a wrapper that turns a mutant's exception
+# into an AssertionError, so each kill is an assertion kill.
+
+
+async def alt_a_entered(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AlpacaExecutor, ExecutionOrderRecord]:
+    """Real admission journals the ENTRY intent; the physical submit is captured, never sent."""
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    seen: list[ExecutionOrderRecord] = []
+
+    async def capture(
+        instruction: ExecutionOrderRecord,
+        request: ExactLimit | ExactStop,
+        *,
+        guard: Callable[[], None],
+    ) -> object:
+        seen.append(instruction)
+        raise ExecutionDisabledError("Alt A fixture captured the durable submit boundary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(built, "_submit", capture)
+        with pytest.raises(
+            ExecutionDisabledError, match="Alt A fixture captured the durable submit boundary"
+        ):
+            await built.enter(alert.proposal_id)
+    assert len(seen) == 1 and client.posts == []
+    return built, seen[0]
+
+
+def alt_a_rows(h: Harness, kind: str) -> tuple[dict[str, Any], ...]:
+    """The stored detail of every security event of one kind, oldest first."""
+    from backend.core.database import SecurityEvent
+
+    with Session(h.state.engine) as session:
+        return tuple(
+            row.detail
+            for row in session.scalars(
+                select(SecurityEvent).where(SecurityEvent.kind == kind).order_by(SecurityEvent.id)
+            )
+        )
+
+
+def alt_a_worker_proof(
+    built: AlpacaExecutor,
+    h: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: ExecutionOrderRecord,
+) -> tuple[object, dict[str, Any], Callable[[], None]]:
+    """A never-entered ABANDONED worker proof for this entry, a local detail builder's dict for
+    it, and a call that writes it through the real executor writer (_record_transport)."""
+    from backend.execution.worker import TransportRecord, TransportState
+
+    proof = TransportRecord(
+        uuid4(),
+        entry.client_order_id,
+        TransportState.ABANDONED,
+        "timeout",
+        "EXECUTION_ATTEMPT_ABANDONED",
+        True,
+    )
+
+    def durable(client_order_id: str) -> TransportRecord | None:
+        return proof if client_order_id == entry.client_order_id else None
+
+    def record() -> None:
+        try:
+            built._record_transport(proof)
+        except Exception as error:
+            raise AssertionError(f"unexpected {type(error).__name__}: {error}") from error
+
+    monkeypatch.setattr(built.worker, "durable_abandonment", durable)
+    detail: dict[str, Any] = {
+        "attempt_id": str(proof.attempt_id),
+        "client_order_id": proof.client_order_id,
+        "account_id": built.modes.account_id,
+        "environment": built.environment,
+        "state": proof.state.value,
+        "reason": proof.reason,
+        "timestamp": h.clock.now().isoformat(),
+        "never_entered_transport": proof.never_entered_transport,
+        "broker_order_id": None,
+    }
+    return proof, detail, record
+
+
+def alt_a_append(h: Harness, kind: str, detail: dict[str, Any]) -> None:
+    from backend.core.database import SecurityEvent
+
+    h.state.ledger.append(SecurityEvent, kind=kind, detail=detail)
+
+
+def alt_a_proof_of(built: AlpacaExecutor, entry: ExecutionOrderRecord) -> object:
+    """The proof the executor accepts; a raising mutant becomes an AssertionError naming it."""
+    try:
+        return built._durable_transport_proof(entry)
+    except Exception as error:
+        raise AssertionError(f"unexpected {type(error).__name__}: {error}") from error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_ALTA_canary_the_local_detail_builder_matches_the_real_transport_row(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Canary for the hand-built near-miss events below: they must mirror the real writer.
+    from datetime import datetime
+
+    from backend.execution.models import TransportAttemptEvidence
+
+    built, entry = await alt_a_entered(harness, monkeypatch)
+    try:
+        _proof, detail, record = alt_a_worker_proof(built, harness, monkeypatch, entry)
+        record()
+        rows = alt_a_rows(harness, "EXECUTION_ATTEMPT_ABANDONED")
+        assert len(rows) == 1
+        stored = rows[0]
+        assert set(stored) == set(detail) == set(TransportAttemptEvidence.model_fields)
+        assert datetime.fromisoformat(stored["timestamp"]) == datetime.fromisoformat(
+            detail["timestamp"]
+        )
+        assert {k: v for k, v in stored.items() if k != "timestamp"} == {
+            k: v for k, v in detail.items() if k != "timestamp"
+        }
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_ALTA_G1_an_ambiguous_submit_with_failed_lookup_stores_exactly_five_keys(
+    harness: Harness,
+) -> None:
+    # Pins _outcome's stored detail (alpaca_executor.py:916, exclude_none): no `reason` key.
+    from backend.core.database import SecurityEvent
+
+    class UnavailablePaperBroker(FakeTradingClient):
+        def get_order_by_client_id(self, client_id: str) -> dict[str, Any]:
+            if self.posts:
+                raise TimeoutError("Alt A paper lookup unavailable")
+            return super().get_order_by_client_id(client_id)
+
+    alert = await deliver(harness)
+    client = UnavailablePaperBroker(harness)
+    client.failure = "ambiguous-missing"
+    built = executor(harness, client)
+    try:
+        caught: Exception | None = None
+        try:
+            await built.enter(alert.proposal_id)
+        except ProviderError as error:
+            caught = error
+        except Exception as error:
+            raise AssertionError(f"unexpected {type(error).__name__}: {error}") from error
+        assert type(caught) is ProviderError
+        assert len(client.posts) == 1
+        with Session(harness.state.engine) as session:
+            rows = tuple(
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent).where(SecurityEvent.kind == "EXECUTION_SUBMIT_OUTCOME")
+                )
+            )
+            orders = tuple(
+                session.scalars(
+                    select(ExecutionOrderRecord).where(ExecutionOrderRecord.role == "ENTRY")
+                )
+            )
+        assert len(rows) == 1 and len(orders) == 1
+        assert rows[0] == {
+            "execution_order_id": str(orders[0].id),
+            "account_id": built.modes.account_id,
+            "environment": built.environment,
+            "outcome": "ERROR",
+            "error_type": "TimeoutError",
+        }
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_ALTA_G2_a_correctly_written_abandoned_event_is_the_same_proof(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pins _durable_transport_proof's positive path (:960-977); the event comes from the writer.
+    built, entry = await alt_a_entered(harness, monkeypatch)
+    try:
+        proof, _detail, record = alt_a_worker_proof(built, harness, monkeypatch, entry)
+        record()
+        assert alt_a_proof_of(built, entry) is proof
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_ALTA_G3_a_worker_proof_without_a_ledger_event_is_refused(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pins that a worker acknowledgement alone is not never-entered proof (:957-977).
+    built, entry = await alt_a_entered(harness, monkeypatch)
+    try:
+        alt_a_worker_proof(built, harness, monkeypatch, entry)
+        assert alt_a_rows(harness, "EXECUTION_ATTEMPT_ABANDONED") == ()
+        assert alt_a_proof_of(built, entry) is None
+    finally:
+        await built.close()
+
+
+ALT_A_NEAR_MISSES: dict[str, tuple[str, dict[str, Any]]] = {
+    "kind": ("EXECUTION_ATTEMPT_UNCERTAIN", {}),
+    "attempt_id": (
+        "EXECUTION_ATTEMPT_ABANDONED",
+        {"attempt_id": "00000000-0000-4000-8000-0000000000a1"},
+    ),
+    "client_order_id": ("EXECUTION_ATTEMPT_ABANDONED", {"client_order_id": "vws-alt-a-other"}),
+    "account_id": ("EXECUTION_ATTEMPT_ABANDONED", {"account_id": "alt-a-other-account"}),
+    "environment": ("EXECUTION_ATTEMPT_ABANDONED", {"environment": "LIVE"}),
+    "state": ("EXECUTION_ATTEMPT_ABANDONED", {"state": "ENTERED"}),
+    "never_entered_transport": ("EXECUTION_ATTEMPT_ABANDONED", {"never_entered_transport": False}),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("field", sorted(ALT_A_NEAR_MISSES))
+async def test_ALTA_G4_an_event_wrong_in_exactly_one_binding_is_not_proof(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    # Pins each binding of the never-entered proof query (:965-974), one field per case.
+    built, entry = await alt_a_entered(harness, monkeypatch)
+    try:
+        proof, detail, record = alt_a_worker_proof(built, harness, monkeypatch, entry)
+        kind, override = ALT_A_NEAR_MISSES[field]
+        alt_a_append(harness, kind, {**detail, **override})
+        assert alt_a_proof_of(built, entry) is None
+        # The same proof written correctly by the real writer is accepted: only that field decided.
+        record()
+        assert alt_a_proof_of(built, entry) is proof
+    finally:
+        await built.close()
