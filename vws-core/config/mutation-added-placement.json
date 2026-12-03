@@ -71,7 +71,7 @@
     },
     {
       "source_function": "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome",
-      "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded",
+      "reason": "approved shared-owner NEW IDs (owner rule unchanged); placed by measured shard minutes at 1.5 min/ID, projected <= 100 of 120 minutes; children cancelled at the limit in either reference run excluded Boss ruling Dec 3 ~10:09 CT, Block 32 (Boss-reviewed placement, option A): the 7 NEW IDs this re-pin derives for this function go to executor-b-2-13; that child's own test selection collects the Alt A killing nodes (G1); priced at L x 3.452 per ID, labelled interim.",
       "commit_url": "https://github.com/vincentgethub/Project-V/commit/c90621d9ae12ebae0e9b6c90015654254567199f",
       "placement": [
         {
@@ -79,36 +79,32 @@
           "ids": [
             "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_19",
             "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_23",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_27",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_31",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_35"
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_27"
           ]
         },
         {
           "child": "executor-b-1-2",
           "ids": [
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_22",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_26",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_30",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_34"
-          ]
-        },
-        {
-          "child": "executor-b-6-3",
-          "ids": [
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_21",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_25",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_29",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_33"
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_26"
           ]
         },
         {
           "child": "executor-b-7-2",
           "ids": [
             "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_20",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_28"
+          ]
+        },
+        {
+          "child": "executor-b-2-13",
+          "ids": [
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_21",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_22",
             "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_24",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_28",
-            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_32"
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_25",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_29",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_30",
+            "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_31"
           ]
         }
       ]

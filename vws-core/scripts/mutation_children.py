@@ -20,15 +20,15 @@ ADDED_PATH = "config/mutation-added-ids.json"
 COMMIT_URL = r"https://github\.com/vincentgethub/Project-V/commit/[0-9a-f]{40}"
 # SHA-256 (sha256: form, like the other repository pins) of ADDED_PATH: the Boss-approved NEW IDs whose source function has several
 # original owners. Any other NEW ID in such a function still fails closed.
-ADDED_SHA256 = "sha256:39292fdded4e9346490be757f70470df6c9772cb295b18e4915deb803a0dff23"
+ADDED_SHA256 = "sha256:008052bbd31b31f8043b1b4f3897b798b00bcb7a90536edb22d37e1e8ecd07f5"
 ADDED_PLACEMENT_PATH = "config/mutation-added-placement.json"
 # SHA-256 of ADDED_PLACEMENT_PATH: explicit child placement of the approved shared-owner IDs (same
 # manifest form as the new-function manifest). The owner rule above is unchanged; only placement is.
-ADDED_PLACEMENT_SHA256 = "sha256:a789c1196a475590601eee1bc8249771503dc949599d8f6ecfdfadf67facef8e"
+ADDED_PLACEMENT_SHA256 = "sha256:432e72081adce5d67809c75a10bdb233f4a8dd0d931127487558ca75748845f0"
 NEW_FUNCTIONS_PATH = "config/mutation-new-functions.json"
 # SHA-256 of NEW_FUNCTIONS_PATH: owner, reason, provenance commit and explicit child placement for every
 # NEW ID whose source function did not exist at the baseline (no original owner). Set by the regeneration.
-NEW_FUNCTIONS_SHA256 = "sha256:1aea4e470ef1ef65837af0c43c88cb477e954847f33c4f5afdf48a5573c7d872"
+NEW_FUNCTIONS_SHA256 = "sha256:34d1bf20cdefc2b0ff2f457d01180b46f171074f3e7b918d757253035128b9cc"
 
 
 def source_parents(root: Path) -> list[dict[str, Any]]:

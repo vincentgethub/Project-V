@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "mutmut_version": "3.8.0",
+  "old_total": 15457,
+  "map_total": 15711,
+  "map": {
+    "path": "build/pass7/inventory-fingerprint-map.csv",
+    "sha256": "sha256:f2a15071e9b0f3503cfa936f8169be113756e19d4c0b828e7a01540663312fbb",
+    "matched": 15419,
+    "new": 292,
+    "gone": 38,
+    "renumbered": 571
+  },
+  "kills_sha256": "sha256:f9a186d507693c7f1bd45dd439b87f99506ce06809fca27bb03fd6695c5bd87b",
+  "files": {
+    "config/mutation-added-ids.json": "sha256:008052bbd31b31f8043b1b4f3897b798b00bcb7a90536edb22d37e1e8ecd07f5",
+    "config/mutation-added-placement.json": "sha256:432e72081adce5d67809c75a10bdb233f4a8dd0d931127487558ca75748845f0",
+    "config/mutation-new-functions.json": "sha256:34d1bf20cdefc2b0ff2f457d01180b46f171074f3e7b918d757253035128b9cc",
+    "config/mutation-c1-extra-ids.json": "sha256:a627401e52d64d48af808997228ba297d9b8c63298979358d49073cfc1489393",
+    "config/mutation-c1-chunks.json": "sha256:a4c5908616c9f1b6838ebd1a3d480892c0182cf03bcd149d586005218687846c",
+    "config/mutation-shards.json": "sha256:d97fb23ac08a5ecf208e045c38bc91170e5022b8fc3c03c8ab98a4a617b34aa6",
+    "config/mutation-pilot.json": "sha256:a3ce4be544283b67bfe707b418e62984eee93e2ad77c393a5236e824128c6106",
+    "config/mutation-pilot-exception-pool.csv": "sha256:160642a5edfe4530b4b198bcd26a78b424f62ddcd6b0c84be3221973efe008bc",
+    "config/mutation-pilot-pool-classification.csv": "sha256:64a35a6c9b1af3c2b3f6236444d44fb4df2c7b77df56796dc778a147c92db417"
+  },
+  "unchanged_files": {
+    "config/mutation-parent-jobs.json": "sha256:ba21ac54e7589b0e1d57c8bf7dfa978b58964a50dea50cb3354586bcd876e4b0",
+    "config/mutation-child-counts.json": "sha256:cdab7861ced0f258264d6d296c0570d2d718ec6f73010fa773ef6bb19d389c59",
+    "config/mutation-unapproved-proposals.json": "sha256:38f3e4dfc8d32e82ff4cfd9ff4bce1869eae891daef0b7d2c5399b5fbbc21185",
+    "scripts/check_mutations.py": "sha256:c8dff9f826968cd8e38ffff698e6a2444e4f200618703f41bfe4ecc99ab454d8"
+  }
+}

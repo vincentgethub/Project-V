@@ -25,7 +25,7 @@ from scripts.mutation_inventory import Shard, load_shards, require
 CHUNKS_PATH = "config/mutation-c1-chunks.json"
 EXTRA_PATH = "config/mutation-c1-extra-ids.json"
 # SHA-256 of EXTRA_PATH: the pilot-pool IDs that lost their exception (reviewed, never edited by hand).
-EXTRA_SHA256 = "sha256:dcfc03684f8b43294c9bc6572c93c236eb55973ad1eb18e7b4a38675a3a69b57"
+EXTRA_SHA256 = "sha256:a627401e52d64d48af808997228ba297d9b8c63298979358d49073cfc1489393"
 RESULTS = "build/mutation-results"
 LIMIT_MINUTES = 100.0
 MAX_CHUNK = 50
