@@ -211,7 +211,7 @@ def complete_evidence(
 def test_OPS_06_aggregate_requires_every_id_and_every_job(
     complete_evidence: tuple[Path, dict[str, set[str]]], fault: str
 ) -> None:
-    directory, _ = complete_evidence
+    directory, generated = complete_evidence
     path = directory / "tax-1.json"
     report: dict[str, Any] = json.loads(path.read_text())
     key = next(k for k in report["records"] if k not in OWNER_APPROVED_IDS)
@@ -258,7 +258,7 @@ def test_OPS_06_aggregate_requires_every_id_and_every_job(
     assert summary["passed"] is (fault in {"none", "approved"})
     assert len(summary["jobs"]) == 135
     if summary["passed"]:
-        assert summary["reported"] == 15717
+        assert summary["reported"] == sum(len(ids) for ids in generated.values())
 
 
 def test_OPS_06_partition_rejects_overlap_missing_and_wrong_source(
