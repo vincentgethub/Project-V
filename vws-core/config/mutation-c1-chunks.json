@@ -9,7 +9,7 @@
       "backend/tests/test_executor_transport_ledger.py": 0.55,
       "backend/tests/test_attempt_fence.py": 9.05
     },
-    "worker_factor": 0.45,
+    "worker_factor": 1.0,
     "min_id_minutes": 0.5,
     "mutant_seconds": {
       "__init__": 3,
@@ -23,13 +23,13 @@
       "_outcome": 569,
       "_read_bound": 335,
       "_record_transport": 11,
-      "_submit": 263
+      "_submit": 1990
     }
   },
   "limit_minutes": 100.0,
-  "new_rows": 298,
-  "extra_ids": 12,
-  "target": 310,
+  "new_rows": 292,
+  "extra_ids": 0,
+  "target": 292,
   "chunks": [
     {
       "chunk": "c1-1",
@@ -41,9 +41,9 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 19,
+      "count": 11,
       "overhead_minutes": 64.5,
-      "projected_minutes": 97.3,
+      "projected_minutes": 99.8,
       "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1__init____mutmut_141",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1__init____mutmut_142",
@@ -55,15 +55,7 @@
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_2",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_3",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_4",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_5",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_6",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_7",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_8",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_9",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_10",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_11",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_12",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_13"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_5"
       ]
     },
     {
@@ -76,27 +68,18 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 17,
+      "count": 8,
       "overhead_minutes": 64.5,
-      "projected_minutes": 98.0,
+      "projected_minutes": 99.6,
       "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_14",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_15",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_16",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_17",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_18",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_19",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_20",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_21",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_22",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_23",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_24",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_25",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_26",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_27",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_28",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_29",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_30"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_6",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_7",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_8",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_9",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_10",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_11",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_12",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_13"
       ]
     },
     {
@@ -109,27 +92,18 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 17,
+      "count": 8,
       "overhead_minutes": 64.5,
-      "projected_minutes": 98.0,
+      "projected_minutes": 99.6,
       "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_31",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_32",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_33",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_34",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_35",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_36",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_37",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_38",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_39",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_40",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_41",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_42",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_43",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_44",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_45",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_46",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_47"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_14",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_15",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_16",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_17",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_18",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_19",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_20",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_21"
       ]
     },
     {
@@ -142,16 +116,106 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 27,
+      "count": 8,
       "overhead_minutes": 64.5,
-      "projected_minutes": 97.8,
+      "projected_minutes": 99.6,
       "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_22",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_23",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_24",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_25",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_26",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_27",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_28",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_29"
+      ]
+    },
+    {
+      "chunk": "c1-5",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 8,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 99.6,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_30",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_31",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_32",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_33",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_34",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_35",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_36",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_37"
+      ]
+    },
+    {
+      "chunk": "c1-6",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 8,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 99.6,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_38",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_39",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_40",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_41",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_42",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_43",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_44",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_45"
+      ]
+    },
+    {
+      "chunk": "c1-7",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 8,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 99.6,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_46",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_47",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_48",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_49",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_50",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_51",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_52",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_53",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_53"
+      ]
+    },
+    {
+      "chunk": "c1-8",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 15,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 99.9,
+      "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_54",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_confirm_abandoned_submit__mutmut_55",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_1",
@@ -166,17 +230,11 @@
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_10",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_11",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_12",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_13",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_14",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_15",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_16",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_17",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_18",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_19"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_13"
       ]
     },
     {
-      "chunk": "c1-5",
+      "chunk": "c1-9",
       "parent": "executor-b",
       "paths": [
         "backend/execution/alpaca_executor.py"
@@ -185,10 +243,16 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 38,
+      "count": 17,
       "overhead_minutes": 64.5,
-      "projected_minutes": 97.0,
+      "projected_minutes": 99.3,
       "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_14",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_15",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_16",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_17",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_18",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_19",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_20",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_21",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_22",
@@ -199,7 +263,23 @@
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_27",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_28",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_29",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_30",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_30"
+      ]
+    },
+    {
+      "chunk": "c1-10",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 17,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 99.3,
+      "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_31",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_32",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_33",
@@ -216,127 +296,7 @@
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_44",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_45",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_46",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_47",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_48",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_49",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_50",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_51",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_24",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_25",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_79",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_80",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_105",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_106"
-      ]
-    },
-    {
-      "chunk": "c1-6",
-      "parent": "executor-b",
-      "paths": [
-        "backend/execution/alpaca_executor.py"
-      ],
-      "additional_tests": [
-        "backend/tests/test_executor_transport_ledger.py",
-        "backend/tests/test_attempt_fence.py"
-      ],
-      "count": 6,
-      "overhead_minutes": 64.5,
-      "projected_minutes": 95.3,
-      "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_34",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_47",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_109",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_110",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_111",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_112"
-      ]
-    },
-    {
-      "chunk": "c1-7",
-      "parent": "executor-b",
-      "paths": [
-        "backend/execution/alpaca_executor.py"
-      ],
-      "additional_tests": [
-        "backend/tests/test_executor_transport_ledger.py",
-        "backend/tests/test_attempt_fence.py"
-      ],
-      "count": 6,
-      "overhead_minutes": 64.5,
-      "projected_minutes": 95.3,
-      "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_113",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_114",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_115",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_116",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_117",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_118"
-      ]
-    },
-    {
-      "chunk": "c1-8",
-      "parent": "executor-b",
-      "paths": [
-        "backend/execution/alpaca_executor.py"
-      ],
-      "additional_tests": [
-        "backend/tests/test_executor_transport_ledger.py",
-        "backend/tests/test_attempt_fence.py"
-      ],
-      "count": 6,
-      "overhead_minutes": 64.5,
-      "projected_minutes": 95.3,
-      "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_119",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_120",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_121",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_122",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_123",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_124"
-      ]
-    },
-    {
-      "chunk": "c1-9",
-      "parent": "executor-b",
-      "paths": [
-        "backend/execution/alpaca_executor.py"
-      ],
-      "additional_tests": [
-        "backend/tests/test_executor_transport_ledger.py",
-        "backend/tests/test_attempt_fence.py"
-      ],
-      "count": 6,
-      "overhead_minutes": 64.5,
-      "projected_minutes": 95.3,
-      "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_125",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_126",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_127",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_128",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_129",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_130"
-      ]
-    },
-    {
-      "chunk": "c1-10",
-      "parent": "executor-b",
-      "paths": [
-        "backend/execution/alpaca_executor.py"
-      ],
-      "additional_tests": [
-        "backend/tests/test_executor_transport_ledger.py",
-        "backend/tests/test_attempt_fence.py"
-      ],
-      "count": 6,
-      "overhead_minutes": 64.5,
-      "projected_minutes": 95.3,
-      "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_131",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_132",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_133",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_134",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_135",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_136"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_47"
       ]
     },
     {
@@ -349,16 +309,21 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 6,
+      "count": 11,
       "overhead_minutes": 64.5,
-      "projected_minutes": 95.3,
+      "projected_minutes": 99.1,
       "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_137",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_138",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_139",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_140",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_141",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_142"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_48",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_49",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_durable_transport_proof__mutmut_50",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_24",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_25",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_79",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_80",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_105",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_finalize_entry_cancellation__mutmut_106",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_109",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_110"
       ]
     },
     {
@@ -371,16 +336,13 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 6,
+      "count": 3,
       "overhead_minutes": 64.5,
-      "projected_minutes": 95.3,
+      "projected_minutes": 98.8,
       "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_143",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_155",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_170",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_171",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_172",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_173"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_111",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_112",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_113"
       ]
     },
     {
@@ -393,14 +355,220 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 23,
+      "count": 3,
       "overhead_minutes": 64.5,
-      "projected_minutes": 96.2,
+      "projected_minutes": 98.8,
       "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_174",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_187",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_193",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_257",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_114",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_115",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_116"
+      ]
+    },
+    {
+      "chunk": "c1-14",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_117",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_118",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_119"
+      ]
+    },
+    {
+      "chunk": "c1-15",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_120",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_121",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_122"
+      ]
+    },
+    {
+      "chunk": "c1-16",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_123",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_124",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_125"
+      ]
+    },
+    {
+      "chunk": "c1-17",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_126",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_127",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_128"
+      ]
+    },
+    {
+      "chunk": "c1-18",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_129",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_130",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_131"
+      ]
+    },
+    {
+      "chunk": "c1-19",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_132",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_133",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_134"
+      ]
+    },
+    {
+      "chunk": "c1-20",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_135",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_136",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_137"
+      ]
+    },
+    {
+      "chunk": "c1-21",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_138",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_139",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_140"
+      ]
+    },
+    {
+      "chunk": "c1-22",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_141",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_142",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_169"
+      ]
+    },
+    {
+      "chunk": "c1-23",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.8,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_170",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_171",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_172"
+      ]
+    },
+    {
+      "chunk": "c1-24",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 20,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 98.6,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_journaled_stop_repair__mutmut_173",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup__mutmut_1",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup__mutmut_2",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_lookup__mutmut_3",
@@ -423,7 +591,7 @@
       ]
     },
     {
-      "chunk": "c1-14",
+      "chunk": "c1-25",
       "parent": "executor-a",
       "paths": [
         "backend/execution/alpaca_executor.py"
@@ -432,21 +600,36 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 7,
+      "count": 3,
       "overhead_minutes": 64.5,
-      "projected_minutes": 94.4,
+      "projected_minutes": 92.9,
       "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_19",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_20",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_21",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_21"
+      ]
+    },
+    {
+      "chunk": "c1-26",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 92.9,
+      "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_22",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_23",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_24",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_25"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_24"
       ]
     },
     {
-      "chunk": "c1-15",
+      "chunk": "c1-27",
       "parent": "executor-b",
       "paths": [
         "backend/execution/alpaca_executor.py"
@@ -455,21 +638,36 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 7,
+      "count": 3,
       "overhead_minutes": 64.5,
-      "projected_minutes": 94.4,
+      "projected_minutes": 92.9,
       "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_25",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_26",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_27",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_27"
+      ]
+    },
+    {
+      "chunk": "c1-28",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 3,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 92.9,
+      "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_28",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_29",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_30",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_31",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_32"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_30"
       ]
     },
     {
-      "chunk": "c1-16",
+      "chunk": "c1-29",
       "parent": "executor-b",
       "paths": [
         "backend/execution/alpaca_executor.py"
@@ -478,16 +676,12 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 32,
+      "count": 42,
       "overhead_minutes": 64.5,
-      "projected_minutes": 97.8,
+      "projected_minutes": 99.6,
       "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_33",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_34",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_35",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_read_bound__mutmut_1",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_outcome__mutmut_31",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_read_bound__mutmut_6",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_read_bound__mutmut_29",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_1",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_2",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_3",
@@ -513,23 +707,7 @@
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_23",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_24",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_25",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_26"
-      ]
-    },
-    {
-      "chunk": "c1-17",
-      "parent": "executor-b",
-      "paths": [
-        "backend/execution/alpaca_executor.py"
-      ],
-      "additional_tests": [
-        "backend/tests/test_executor_transport_ledger.py",
-        "backend/tests/test_attempt_fence.py"
-      ],
-      "count": 30,
-      "overhead_minutes": 64.5,
-      "projected_minutes": 97.2,
-      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_26",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_27",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_28",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_29",
@@ -543,27 +721,202 @@
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_37",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_38",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_39",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_40",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_40"
+      ]
+    },
+    {
+      "chunk": "c1-30",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 5,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 99.7,
+      "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_41",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_42",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_43",
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_record_transport__mutmut_44",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_10",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_11",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_12",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_13",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_14",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_15",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_16",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_17",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_22",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_23",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_25",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_10"
+      ]
+    },
+    {
+      "chunk": "c1-31",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_11"
+      ]
+    },
+    {
+      "chunk": "c1-32",
+      "parent": "executor-a",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_12"
+      ]
+    },
+    {
+      "chunk": "c1-33",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_13"
+      ]
+    },
+    {
+      "chunk": "c1-34",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_14"
+      ]
+    },
+    {
+      "chunk": "c1-35",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_15"
+      ]
+    },
+    {
+      "chunk": "c1-36",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_16"
+      ]
+    },
+    {
+      "chunk": "c1-37",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_17"
+      ]
+    },
+    {
+      "chunk": "c1-38",
+      "parent": "executor-a",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_22"
+      ]
+    },
+    {
+      "chunk": "c1-39",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_23"
+      ]
+    },
+    {
+      "chunk": "c1-40",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_31"
       ]
     },
     {
-      "chunk": "c1-18",
+      "chunk": "c1-41",
       "parent": "executor-b",
       "paths": [
         "backend/execution/alpaca_executor.py"
@@ -572,31 +925,287 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 17,
+      "count": 1,
       "overhead_minutes": 64.5,
-      "projected_minutes": 98.0,
+      "projected_minutes": 97.7,
       "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_32",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_33",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_34",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_35",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_36",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_37",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_38",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_39",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_40",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_41",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_42",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_43",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_44",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_45",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_46",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_47",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_32"
+      ]
+    },
+    {
+      "chunk": "c1-42",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_33"
+      ]
+    },
+    {
+      "chunk": "c1-43",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_34"
+      ]
+    },
+    {
+      "chunk": "c1-44",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_35"
+      ]
+    },
+    {
+      "chunk": "c1-45",
+      "parent": "executor-a",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_36"
+      ]
+    },
+    {
+      "chunk": "c1-46",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_37"
+      ]
+    },
+    {
+      "chunk": "c1-47",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_38"
+      ]
+    },
+    {
+      "chunk": "c1-48",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_39"
+      ]
+    },
+    {
+      "chunk": "c1-49",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_40"
+      ]
+    },
+    {
+      "chunk": "c1-50",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_41"
+      ]
+    },
+    {
+      "chunk": "c1-51",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_42"
+      ]
+    },
+    {
+      "chunk": "c1-52",
+      "parent": "executor-a",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_43"
+      ]
+    },
+    {
+      "chunk": "c1-53",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_44"
+      ]
+    },
+    {
+      "chunk": "c1-54",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_45"
+      ]
+    },
+    {
+      "chunk": "c1-55",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_46"
+      ]
+    },
+    {
+      "chunk": "c1-56",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_47"
+      ]
+    },
+    {
+      "chunk": "c1-57",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_48"
       ]
     },
     {
-      "chunk": "c1-19",
+      "chunk": "c1-58",
       "parent": "executor-b",
       "paths": [
         "backend/execution/alpaca_executor.py"
@@ -605,31 +1214,253 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 17,
+      "count": 1,
       "overhead_minutes": 64.5,
-      "projected_minutes": 98.0,
+      "projected_minutes": 97.7,
       "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_49",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_50",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_51",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_52",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_53",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_54",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_55",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_56",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_57",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_58",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_59",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_61",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_67",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_68",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_69",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_70",
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_49"
+      ]
+    },
+    {
+      "chunk": "c1-59",
+      "parent": "executor-a",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_50"
+      ]
+    },
+    {
+      "chunk": "c1-60",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_51"
+      ]
+    },
+    {
+      "chunk": "c1-61",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_52"
+      ]
+    },
+    {
+      "chunk": "c1-62",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_53"
+      ]
+    },
+    {
+      "chunk": "c1-63",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_54"
+      ]
+    },
+    {
+      "chunk": "c1-64",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_55"
+      ]
+    },
+    {
+      "chunk": "c1-65",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_56"
+      ]
+    },
+    {
+      "chunk": "c1-66",
+      "parent": "executor-a",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_57"
+      ]
+    },
+    {
+      "chunk": "c1-67",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_58"
+      ]
+    },
+    {
+      "chunk": "c1-68",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_59"
+      ]
+    },
+    {
+      "chunk": "c1-69",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_68"
+      ]
+    },
+    {
+      "chunk": "c1-70",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_69"
+      ]
+    },
+    {
+      "chunk": "c1-71",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_70"
+      ]
+    },
+    {
+      "chunk": "c1-72",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
         "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_71"
       ]
     },
     {
-      "chunk": "c1-20",
+      "chunk": "c1-73",
       "parent": "executor-b",
       "paths": [
         "backend/execution/alpaca_executor.py"
@@ -638,27 +1469,266 @@
         "backend/tests/test_executor_transport_ledger.py",
         "backend/tests/test_attempt_fence.py"
       ],
-      "count": 17,
+      "count": 1,
       "overhead_minutes": 64.5,
-      "projected_minutes": 98.0,
+      "projected_minutes": 97.7,
       "ids": [
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_72",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_73",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_74",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_75",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_76",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_77",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_78",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_79",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_80",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_81",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_82",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_83",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_84",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_85",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_86",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_87",
-        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_111"
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_72"
+      ]
+    },
+    {
+      "chunk": "c1-74",
+      "parent": "executor-a",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_73"
+      ]
+    },
+    {
+      "chunk": "c1-75",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_74"
+      ]
+    },
+    {
+      "chunk": "c1-76",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_75"
+      ]
+    },
+    {
+      "chunk": "c1-77",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_76"
+      ]
+    },
+    {
+      "chunk": "c1-78",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_77"
+      ]
+    },
+    {
+      "chunk": "c1-79",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_78"
+      ]
+    },
+    {
+      "chunk": "c1-80",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_79"
+      ]
+    },
+    {
+      "chunk": "c1-81",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_80"
+      ]
+    },
+    {
+      "chunk": "c1-82",
+      "parent": "executor-a",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_81"
+      ]
+    },
+    {
+      "chunk": "c1-83",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_82"
+      ]
+    },
+    {
+      "chunk": "c1-84",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_83"
+      ]
+    },
+    {
+      "chunk": "c1-85",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_84"
+      ]
+    },
+    {
+      "chunk": "c1-86",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_85"
+      ]
+    },
+    {
+      "chunk": "c1-87",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_86"
+      ]
+    },
+    {
+      "chunk": "c1-88",
+      "parent": "executor-b",
+      "paths": [
+        "backend/execution/alpaca_executor.py"
+      ],
+      "additional_tests": [
+        "backend/tests/test_executor_transport_ledger.py",
+        "backend/tests/test_attempt_fence.py"
+      ],
+      "count": 1,
+      "overhead_minutes": 64.5,
+      "projected_minutes": 97.7,
+      "ids": [
+        "backend.execution.alpaca_executor.x\u01c1AlpacaExecutor\u01c1_submit__mutmut_87"
       ]
     }
   ]

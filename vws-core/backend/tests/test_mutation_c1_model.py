@@ -21,7 +21,7 @@ def key(function: str, number: int) -> str:
 def test_C1_model_the_constants_are_the_measured_ones_and_the_flat_per_id_model_is_gone() -> None:
     assert (c1.SETUP_MINUTES, c1.HOME_PASS_MINUTES, c1.EXTRA_PASSES) == (3.0, 42.3, 2)
     assert c1.TEST_PASS_MINUTES == {LEDGER: 0.55, FENCE: 9.05}
-    assert (c1.WORKER_FACTOR, c1.MIN_ID_MINUTES) == (0.45, 0.5)
+    assert (c1.WORKER_FACTOR, c1.MIN_ID_MINUTES) == (1.0, 0.5)
     assert (c1.MAX_CHUNK, c1.LIMIT_MINUTES) == (50, 100.0)
     assert c1.MUTANT_SECONDS["_journaled_stop_repair"] == 685
     assert c1.MUTANT_SECONDS["_confirm_abandoned_submit"] == 263
@@ -36,11 +36,11 @@ def test_C1_model_the_fixed_overhead_counts_two_passes_of_each_c1_file_the_chunk
 
 
 def test_C1_model_a_mutant_costs_the_worker_factor_times_its_function_time_with_a_floor() -> None:
-    assert c1.id_minutes(key("_journaled_stop_repair", 1)) == 5.138  # 0.45 x 685 / 60
-    assert c1.id_minutes(key("_outcome", 19)) == 4.268  # 0.45 x 569 / 60
+    assert c1.id_minutes(key("_journaled_stop_repair", 1)) == 11.417  # 1.0 x 685 / 60
+    assert c1.id_minutes(key("_outcome", 19)) == 9.483  # 1.0 x 569 / 60
     assert c1.id_minutes(key("__init__", 141)) == 0.5  # floor
     assert c1.id_minutes(key("_record_transport", 3)) == 0.5  # floor
-    assert c1.chunk_minutes(BOTH, [key("_outcome", 1), key("__init__", 1)]) == 69.268
+    assert c1.chunk_minutes(BOTH, [key("_outcome", 1), key("__init__", 1)]) == 74.483
 
 
 def test_C1_model_an_unmeasured_function_is_refused() -> None:
@@ -66,10 +66,12 @@ def test_C1_model_slow_mutants_are_split_by_worst_case_minutes_into_the_fewest_s
     keys = [key("_journaled_stop_repair", n) for n in range(1, 14)]
     sizes = [len(chunk) for chunk in c1.split(keys, BOTH)]
     assert sizes == [
-        5,
-        5,
         3,
-    ]  # 6 fit in one chunk (95.3 min) but 13 need 3 chunks; the smallest worst chunk is 5 IDs
+        3,
+        3,
+        3,
+        1,
+    ]  # 4 do not fit in one chunk (133.0 min for 6); 13 need 5 chunks at full weight
     assert [i for chunk in c1.split(keys, BOTH) for i in chunk] == keys
     assert all(c1.chunk_minutes(BOTH, chunk) <= 100.0 for chunk in c1.split(keys, BOTH))
 

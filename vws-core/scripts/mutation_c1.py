@@ -51,10 +51,15 @@ TEST_PASS_MINUTES: dict[str, float] = {
     "backend/tests/test_executor_transport_ledger.py": 0.55,
     "backend/tests/test_attempt_fence.py": 9.05,
 }
-WORKER_FACTOR = 0.45
+# Re-plan v2 (block 15 paperwork, Boss amendment 16:42 CT): every function is priced at FULL measured weight. The earlier 0.45
+# factor was fitted as (job time - F0) / sum of mutant seconds on mutants that mostly die early; a surviving or hanging
+# mutant costs its whole measured time, so a chunk's stated worst case must be the full-weight sum.
+WORKER_FACTOR = 1.0
 MIN_ID_MINUTES = 0.5
-# Seconds per executed mutant by source function. _submit was never measured (c1-6/c1-7 hit the 120 minute cap; the lower bound
-# derived from c1-7 is 252 s): 263 s is used and must be replaced by the first measured C1 run of those IDs.
+# At most one _submit ID per chunk: _submit is priced at its mutmut timeout, so two of them in one chunk would not fit.
+MAX_SUBMIT_PER_CHUNK = 1
+# Seconds per executed mutant by source function. _submit is the timeout-priced weight 1990 s = max(measured 1098.90 s,
+# ceil((1098.90 + 1) x 0.9 x 2) + 10) from the accepted 13746e4 solo mapped _submit run (session-dec01i).
 MUTANT_SECONDS: dict[str, int] = {
     "__init__": 3,
     "_cancel_and_poll": 343,
@@ -67,7 +72,7 @@ MUTANT_SECONDS: dict[str, int] = {
     "_outcome": 569,
     "_read_bound": 335,
     "_record_transport": 11,
-    "_submit": 263,
+    "_submit": 1990,
 }
 ROW_FIELDS = ("id", "fingerprint", "line", "operator", "mutated_text", "reason", "killing_test")
 
@@ -100,13 +105,19 @@ def chunk_minutes(tests: tuple[str, ...], ids: list[str]) -> float:
     return round(fixed_overhead(tests) + sum(id_minutes(key) for key in ids), 3)
 
 
+def submit_count(ids: list[str]) -> int:
+    return sum(function_name(key) == "_submit" for key in ids)
+
+
 def fill(keys: list[str], tests: tuple[str, ...], budget: float) -> list[list[str]]:
-    """Contiguous greedy fill: at most MAX_CHUNK IDs and at most `budget` worst-case minutes per chunk."""
+    """Contiguous greedy fill: at most MAX_CHUNK IDs, MAX_SUBMIT_PER_CHUNK _submit IDs and `budget` worst-case minutes."""
     chunks: list[list[str]] = []
     current: list[str] = []
     for key in keys:
         if current and (
-            len(current) == MAX_CHUNK or chunk_minutes(tests, [*current, key]) > budget + 1e-9
+            len(current) == MAX_CHUNK
+            or submit_count([*current, key]) > MAX_SUBMIT_PER_CHUNK
+            or chunk_minutes(tests, [*current, key]) > budget + 1e-9
         ):
             chunks.append(current)
             current = []
@@ -197,7 +208,12 @@ def plan(root: Path) -> dict[str, Any]:
                 }
             )
     require(
-        all(c["projected_minutes"] <= LIMIT_MINUTES and c["count"] <= MAX_CHUNK for c in chunks),
+        all(
+            c["projected_minutes"] <= LIMIT_MINUTES
+            and c["count"] <= MAX_CHUNK
+            and submit_count(c["ids"]) <= MAX_SUBMIT_PER_CHUNK
+            for c in chunks
+        ),
         "C1 chunk over the limit",
     )
     return {
