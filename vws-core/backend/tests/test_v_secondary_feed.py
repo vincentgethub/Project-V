@@ -18,7 +18,7 @@ from backend.data.market_calendar import MarketCalendar
 from backend.domain.instruments import InstrumentRegistry
 from backend.domain.models import MarketStatus
 from backend.ops.desk_source import ConnectedDeskSource
-from backend.tests.test_async_reader import MovingClock
+from backend.tests.test_async_reader import MovingClock, VirtualLoopClock
 from backend.tests.test_batch_data import _provider
 from backend.tests.test_batch_data import calendar as source_calendar
 
@@ -32,12 +32,15 @@ async def test_DQ_02_connected_source_third_consecutive_flag_marks_SUSPECT(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = MovingClock(datetime(2026, 9, 29, 21, tzinfo=UTC))
+    # DAT-08's 30 s deadline runs on virtual loop time; each SDK GET costs a fixed 1 s.
+    virtual = VirtualLoopClock()
     provider, reader, _ = _provider(engine, calendar, monkeypatch, clock)
     request = requests.Session.request
 
     def secondary_warning(
         session: requests.Session, method: str, url: str, *args: Any, **kwargs: Any
     ) -> requests.Response:
+        virtual.advance(1.0)
         response = request(session, method, url, *args, **kwargs)
         if kwargs["params"]["feed"] == "iex":
             data = json.loads(response.content)
@@ -87,6 +90,7 @@ async def test_DQ_02_connected_source_third_consecutive_flag_marks_SUSPECT(
         reader.state.ledger.verify_chain()
     finally:
         await reader.aclose()
+        virtual.close()
 
 
 @pytest.mark.asyncio

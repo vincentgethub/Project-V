@@ -4,6 +4,7 @@ import asyncio
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 import requests
@@ -29,6 +30,62 @@ class MovingClock:
     async def sleep(self, seconds: float) -> None:
         self.current += timedelta(seconds=seconds)
         await asyncio.sleep(0)
+
+
+class VirtualLoopClock:
+    """SEC-73/DAT-08: test-only virtual time for the running test loop's deadlines.
+
+    Patches that loop only, until close(). Virtual time moves only when the test
+    charges a fixed cost (advance) or when the loop would wait for its next timer with
+    nothing ready and no executor (to_thread) work in flight; it then jumps straight
+    to that timer. Thread/CPU time under load never consumes a
+    deadline, but code that really waits or polls past one still expires it.
+    """
+
+    def __init__(self) -> None:
+        loop = asyncio.get_running_loop()
+        self._patch = pytest.MonkeyPatch()
+        self._lock = threading.Lock()
+        self._now = loop.time()
+        self._inflight = 0
+        selector = vars(loop)["_selector"]
+        real_select = selector.select
+        real_run_in_executor = loop.run_in_executor
+
+        def select(timeout: float | None = None) -> Any:
+            if timeout is None or timeout <= 0:
+                return real_select(timeout)
+            ready = real_select(0)
+            if ready or self._inflight:
+                return ready or real_select(timeout)
+            self.advance(timeout)
+            return ready
+
+        def settled(_: asyncio.Future[Any]) -> None:
+            self._inflight -= 1
+
+        def run_in_executor(executor: Any, func: Any, *args: Any) -> asyncio.Future[Any]:
+            future = real_run_in_executor(executor, func, *args)
+            self._inflight += 1
+            future.add_done_callback(settled)
+            return future
+
+        self._patch.setattr(selector, "select", select)
+        self._patch.setattr(loop, "run_in_executor", run_in_executor)
+        self._patch.setattr(loop, "time", self.time)
+
+    def close(self) -> None:
+        """Restore the real loop clock before loop shutdown joins its executor."""
+        self._patch.undo()
+
+    def time(self) -> float:
+        with self._lock:
+            return self._now
+
+    def advance(self, seconds: float) -> None:
+        assert seconds >= 0
+        with self._lock:
+            self._now += seconds
 
 
 @pytest.mark.asyncio

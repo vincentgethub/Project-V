@@ -4067,6 +4067,7 @@ async def test_SEC_73_split_cancel_timings_keep_fills_pending_until_all_legs_fin
     from backend.data.fill_polling import ObservedFill
     from backend.domain.models import Side
     from backend.execution.storage import held_quantity
+    from backend.tests.test_async_reader import VirtualLoopClock
     from backend.tests.test_v_execution import variant
 
     variant(harness, "SPLIT_1R")
@@ -4153,6 +4154,8 @@ async def test_SEC_73_split_cancel_timings_keep_fills_pending_until_all_legs_fin
     alert = await deliver(harness)
     client = PendingPaperBroker(harness)
     built = executor(harness, client)
+    # The 30 s panic deadline runs on virtual loop time: only real waits/polls consume it.
+    virtual = VirtualLoopClock()
     try:
         await built.enter(alert.proposal_id)
         physical_entries = tuple(dict(row) for row in client.posts)
@@ -4206,6 +4209,7 @@ async def test_SEC_73_split_cancel_timings_keep_fills_pending_until_all_legs_fin
             assert rows() == before_repeat
     finally:
         await built.close()
+        virtual.close()
 
 
 @pytest.mark.asyncio
