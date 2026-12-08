@@ -3462,6 +3462,7 @@ async def test_SEC_73_pending_cancel_timeout_processes_other_leg_and_resumes_aft
     from backend.core.database import LEDGER_MODELS, ExecutionOrderRecord, OrderEvent, SecurityEvent
     from backend.core.ledger import canonical_json
     from backend.execution.storage import held_quantity
+    from backend.tests.test_async_reader import VirtualLoopClock
     from backend.tests.test_v_execution import variant
 
     variant(harness, "SPLIT_1R")
@@ -3492,6 +3493,9 @@ async def test_SEC_73_pending_cancel_timeout_processes_other_leg_and_resumes_aft
     settings = harness.settings
     alert = await deliver(harness)
     client = PendingPaperBroker(harness)
+    # The 1 s panic deadlines of both panics run on virtual loop time: only real
+    # waits/polls consume them. Installed before executor() so wrappers capture it.
+    virtual = VirtualLoopClock()
     built = executor(harness, client, settings)
     notices: list[str] = []
 
@@ -3543,6 +3547,9 @@ async def test_SEC_73_pending_cancel_timeout_processes_other_leg_and_resumes_aft
         )
         assert held == sum(int(row["qty"]) for row in client.positions) == protected == 0
         harness.state.ledger.verify_chain()
+    except BaseException:
+        virtual.close()
+        raise
     finally:
         await built.close()
     client.release = True
@@ -3587,6 +3594,7 @@ async def test_SEC_73_pending_cancel_timeout_processes_other_leg_and_resumes_aft
         harness.state.ledger.verify_chain()
     finally:
         await resumed.close()
+        virtual.close()
 
 
 @pytest.mark.asyncio

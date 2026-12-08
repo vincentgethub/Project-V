@@ -49,10 +49,17 @@ class VirtualLoopClock:
         self._now = loop.time()
         self._inflight = 0
         selector = vars(loop)["_selector"]
+        scheduled = vars(loop)["_scheduled"]
+        resolution = vars(loop)["_clock_resolution"]
         real_select = selector.select
         real_run_in_executor = loop.run_in_executor
 
         def select(timeout: float | None = None) -> Any:
+            # asyncio runs a timer due within its clock resolution as already due; a
+            # real clock would be past it, so virtual time moves onto it (<= 1 ns).
+            due = scheduled[0].when() - self.time() if scheduled else 0.0
+            if 0 < due <= resolution:
+                self.advance(due)
             if timeout is None or timeout <= 0:
                 return real_select(timeout)
             ready = real_select(0)
