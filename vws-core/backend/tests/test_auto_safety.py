@@ -3496,104 +3496,105 @@ async def test_SEC_73_pending_cancel_timeout_processes_other_leg_and_resumes_aft
     # The 1 s panic deadlines of both panics run on virtual loop time: only real
     # waits/polls consume them. Installed before executor() so wrappers capture it.
     virtual = VirtualLoopClock()
-    built = executor(harness, client, settings)
-    notices: list[str] = []
-
-    async def notice(text: str, urgent: bool) -> None:
-        notices.append(text)
-
-    built.notify = notice
     try:
-        await built.enter(alert.proposal_id)
-        harness.state.escalate(SystemState.HALTED, "offline bounded panic")
-        with pytest.raises(ReconciliationError) as caught:
-            await built.cancel_unfilled_entries()
-        roots = list(client.orders.values())
-        with Session(harness.state.engine) as session:
-            latest = session.scalar(select(OrderEvent).order_by(OrderEvent.seq.desc()).limit(1))
-            assert latest is not None and latest.state == "CANCEL_REQUESTED"
-            order_id = latest.order_id
-            entries = tuple(
-                session.scalars(
-                    select(ExecutionOrderRecord).where(ExecutionOrderRecord.role == "ENTRY")
+        built = executor(harness, client, settings)
+        notices: list[str] = []
+
+        async def notice(text: str, urgent: bool) -> None:
+            notices.append(text)
+
+        built.notify = notice
+        try:
+            await built.enter(alert.proposal_id)
+            harness.state.escalate(SystemState.HALTED, "offline bounded panic")
+            with pytest.raises(ReconciliationError) as caught:
+                await built.cancel_unfilled_entries()
+            roots = list(client.orders.values())
+            with Session(harness.state.engine) as session:
+                latest = session.scalar(select(OrderEvent).order_by(OrderEvent.seq.desc()).limit(1))
+                assert latest is not None and latest.state == "CANCEL_REQUESTED"
+                order_id = latest.order_id
+                entries = tuple(
+                    session.scalars(
+                        select(ExecutionOrderRecord).where(ExecutionOrderRecord.role == "ENTRY")
+                    )
                 )
+                held = sum(held_quantity(session, row.id) for row in entries)
+            assert type(caught.value) is ReconciliationError
+            assert str(caught.value) == "Panic cancellation incomplete; unresolved orders: " + str(
+                order_id
             )
-            held = sum(held_quantity(session, row.id) for row in entries)
-        assert type(caught.value) is ReconciliationError
-        assert str(caught.value) == "Panic cancellation incomplete; unresolved orders: " + str(
-            order_id
-        )
-        assert any(
-            "Cancellation confirmation unresolved for legs: " + roots[0]["client_order_id"] in text
-            for text in notices
-        )
-        assert (
-            notices[-1]
-            == "PAPER · Panic: canceled 0 orders; filled-and-protected 0 legs; failed 1. HALTED."
-        )
-        assert roots[0]["status"] == ("pending_cancel" if fault == "pending" else "new")
-        assert roots[1]["status"] == "canceled"
-        expected_cancels = (
-            [roots[0]["id"], roots[1]["id"]] if fault == "pending" else [roots[1]["id"]]
-        )
-        assert canceled == expected_cancels
-        assert all(child["status"] == "held" for child in roots[0]["legs"])
-        assert client.positions == [] and len(client.posts) == 2
-        protected = sum(
-            int(row["qty"]) - int(row["filled_qty"])
-            for root in client.orders.values()
-            for row in (root, *(root.get("legs") or ()))
-            if row["type"] == "stop" and row["status"] in {"new", "accepted", "partially_filled"}
-        )
-        assert held == sum(int(row["qty"]) for row in client.positions) == protected == 0
-        harness.state.ledger.verify_chain()
-    except BaseException:
-        virtual.close()
-        raise
-    finally:
-        await built.close()
-    client.release = True
-    resumed = executor(harness, client, settings)
-    try:
-        await resumed.cancel_unfilled_entries()
-        with Session(harness.state.engine) as session:
-            events = tuple(session.scalars(select(OrderEvent).order_by(OrderEvent.seq)))
+            assert any(
+                "Cancellation confirmation unresolved for legs: " + roots[0]["client_order_id"]
+                in text
+                for text in notices
+            )
             assert (
-                events[-1].state == "CANCELED"
-                and sum(row.state == "CANCEL_REQUESTED" for row in events) == 1
+                notices[-1]
+                == "PAPER · Panic: canceled 0 orders; filled-and-protected 0 legs; failed 1. HALTED."
             )
-            summary = session.scalar(
-                select(SecurityEvent)
-                .where(SecurityEvent.kind == "PANIC_CANCEL_RESULT")
-                .order_by(SecurityEvent.seq.desc())
-                .limit(1)
+            assert roots[0]["status"] == ("pending_cancel" if fault == "pending" else "new")
+            assert roots[1]["status"] == "canceled"
+            expected_cancels = (
+                [roots[0]["id"], roots[1]["id"]] if fault == "pending" else [roots[1]["id"]]
             )
-            assert summary is not None and summary.detail["failed_orders"] == []
-            assert sum(held_quantity(session, row.id) for row in entries) == 0
-            before = sorted(
-                (row.seq, canonical_json(row), row.row_hash)
-                for model in LEDGER_MODELS
-                for row in session.scalars(select(model))
+            assert canceled == expected_cancels
+            assert all(child["status"] == "held" for child in roots[0]["legs"])
+            assert client.positions == [] and len(client.posts) == 2
+            protected = sum(
+                int(row["qty"]) - int(row["filled_qty"])
+                for root in client.orders.values()
+                for row in (root, *(root.get("legs") or ()))
+                if row["type"] == "stop"
+                and row["status"] in {"new", "accepted", "partially_filled"}
             )
-        await resumed.cancel_unfilled_entries()
-        with Session(harness.state.engine) as session:
-            assert (
-                sorted(
+            assert held == sum(int(row["qty"]) for row in client.positions) == protected == 0
+            harness.state.ledger.verify_chain()
+        finally:
+            await built.close()
+        client.release = True
+        resumed = executor(harness, client, settings)
+        try:
+            await resumed.cancel_unfilled_entries()
+            with Session(harness.state.engine) as session:
+                events = tuple(session.scalars(select(OrderEvent).order_by(OrderEvent.seq)))
+                assert (
+                    events[-1].state == "CANCELED"
+                    and sum(row.state == "CANCEL_REQUESTED" for row in events) == 1
+                )
+                summary = session.scalar(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PANIC_CANCEL_RESULT")
+                    .order_by(SecurityEvent.seq.desc())
+                    .limit(1)
+                )
+                assert summary is not None and summary.detail["failed_orders"] == []
+                assert sum(held_quantity(session, row.id) for row in entries) == 0
+                before = sorted(
                     (row.seq, canonical_json(row), row.row_hash)
                     for model in LEDGER_MODELS
                     for row in session.scalars(select(model))
                 )
-                == before
+            await resumed.cancel_unfilled_entries()
+            with Session(harness.state.engine) as session:
+                assert (
+                    sorted(
+                        (row.seq, canonical_json(row), row.row_hash)
+                        for model in LEDGER_MODELS
+                        for row in session.scalars(select(model))
+                    )
+                    == before
+                )
+            assert canceled == expected_cancels
+            assert (
+                client.positions == []
+                and len(client.posts) == 2
+                and harness.state.current() == SystemState.HALTED
             )
-        assert canceled == expected_cancels
-        assert (
-            client.positions == []
-            and len(client.posts) == 2
-            and harness.state.current() == SystemState.HALTED
-        )
-        harness.state.ledger.verify_chain()
+            harness.state.ledger.verify_chain()
+        finally:
+            await resumed.close()
     finally:
-        await resumed.close()
         virtual.close()
 
 
