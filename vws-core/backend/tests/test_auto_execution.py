@@ -46,7 +46,7 @@ from backend.execution.alpaca_executor import (
 )
 from backend.execution.models import AutoPrerequisites
 from backend.execution.modes import ModeStore
-from backend.execution.worker import SingleAttemptWorker
+from backend.execution.worker import SingleAttemptWorker, TransportRecord, TransportState
 from backend.net.egress import EgressPolicy, build_allowlist
 from backend.tests.test_security_cli import MemorySecrets
 from backend.tests.test_swarm_and_callbacks import Harness, click, deliver, make_research_harness
@@ -1410,5 +1410,175 @@ async def test_ALTA_G4_an_event_wrong_in_exactly_one_binding_is_not_proof(
         # The same proof written correctly by the real writer is accepted: only that field decided.
         record()
         assert alt_a_proof_of(built, entry) is proof
+    finally:
+        await built.close()
+
+
+# ---- Block 44: _confirm_abandoned_submit (alpaca_executor.py:979-1006) in this BASE-selected file. ----
+# The function was reached only by test_executor_transport_ledger.py, which the normal mutation
+# children do not select (55 "no tests" rows in executor-b-2). Same conventions as Alt A above:
+# real admission and the FakeTradingClient, function-local imports, no PhysicalPaperBroker, and
+# every call under test is wrapped so a mutant's exception becomes an assertion failure.
+
+CAS_NOT_ENTERED_NOTICE = (
+    "{env} · HALTED: durable never-entered proof contradicts a broker order; "
+    "protection repair refused; inspect broker urgently."
+)
+
+
+async def cas_entered(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AlpacaExecutor, FakeTradingClient, ExecutionOrderRecord, ExactLimit | ExactStop]:
+    """Real admission journals the ENTRY intent; the request reaches the submit boundary unsent."""
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    seen: list[tuple[ExecutionOrderRecord, ExactLimit | ExactStop]] = []
+
+    async def capture(
+        instruction: ExecutionOrderRecord,
+        request: ExactLimit | ExactStop,
+        *,
+        guard: Callable[[], None],
+    ) -> object:
+        seen.append((instruction, request))
+        raise ExecutionDisabledError("Block 44 fixture captured the durable submit boundary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(built, "_submit", capture)
+        with pytest.raises(
+            ExecutionDisabledError, match="Block 44 fixture captured the durable submit boundary"
+        ):
+            await built.enter(alert.proposal_id)
+    assert len(seen) == 1 and client.posts == []
+    return built, client, seen[0][0], seen[0][1]
+
+
+def cas_proof(entry: ExecutionOrderRecord) -> TransportRecord:
+    return TransportRecord(
+        uuid4(),
+        entry.client_order_id,
+        TransportState.ABANDONED,
+        "timeout",
+        "EXECUTION_ATTEMPT_ABANDONED",
+        True,
+    )
+
+
+def cas_escalations(h: Harness) -> list[tuple[str, str, str]]:
+    from backend.core.database import SystemEvent
+
+    with Session(h.state.engine) as session:
+        return [
+            (row.event_type, row.state, row.reason)
+            for row in session.scalars(select(SystemEvent).order_by(SystemEvent.id))
+        ]
+
+
+def cas_spy_notices(
+    built: AlpacaExecutor, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, bool, object]]:
+    sent: list[tuple[str, bool, object]] = []
+
+    async def notice(text: str, urgent: bool, order_id: object) -> None:
+        sent.append((text, urgent, order_id))
+
+    monkeypatch.setattr(built, "_trade_notice", notice)
+    return sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_CAS_B44_1_no_broker_order_records_not_sent_fenced_and_halts_once(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, entry, _request = await cas_entered(harness, monkeypatch)
+    try:
+        sent = cas_spy_notices(built, monkeypatch)
+        before = cas_escalations(harness)
+        lookups = list(client.lookups)
+        proof = cas_proof(entry)
+        try:
+            await built._confirm_abandoned_submit(
+                entry, proof, None, ProviderError("block 44 canary")
+            )
+        except Exception as error:
+            raise AssertionError(f"unexpected {type(error).__name__}: {error}") from error
+        assert alt_a_rows(harness, "EXECUTION_SUBMIT_OUTCOME") == (
+            {
+                "execution_order_id": str(entry.id),
+                "account_id": built.modes.account_id,
+                "environment": built.environment,
+                "outcome": "NOT_SENT",
+                "error_type": "ProviderError",
+                "reason": "fenced before transport",
+            },
+        )
+        assert cas_escalations(harness) == [
+            *before,
+            ("ESCALATE", "HALTED", "fenced before transport"),
+        ]
+        assert harness.state.current() == SystemState.HALTED
+        assert alt_a_rows(harness, "EXECUTION_ATTEMPT_CONTRADICTION") == ()
+        assert sent == []
+        assert client.posts == [] and client.lookups == lookups
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_CAS_B44_2_a_broker_order_is_a_contradiction_with_exact_evidence_notice_and_error(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, client, entry, request = await cas_entered(harness, monkeypatch)
+    try:
+        # The fake's paper boundary (not the guarded SDK member) yields a real broker row.
+        broker = parse_order(client._submit_paper(request))
+        assert broker.client_order_id == entry.client_order_id
+        sent = cas_spy_notices(built, monkeypatch)
+        before = cas_escalations(harness)
+        proof = cas_proof(entry)
+        caught: Exception | None = None
+        try:
+            await built._confirm_abandoned_submit(
+                entry, proof, broker, ProviderError("block 44 canary")
+            )
+        except DataIntegrityError as error:
+            caught = error
+        except Exception as error:
+            raise AssertionError(f"unexpected {type(error).__name__}: {error}") from error
+        assert type(caught) is DataIntegrityError
+        assert str(caught) == "Broker order contradicts never-entered evidence; no restoration"
+        rows = alt_a_rows(harness, "EXECUTION_ATTEMPT_CONTRADICTION")
+        assert len(rows) == 1
+        assert {key: value for key, value in rows[0].items() if key != "timestamp"} == {
+            "attempt_id": str(proof.attempt_id),
+            "client_order_id": entry.client_order_id,
+            "account_id": built.modes.account_id,
+            "environment": built.environment,
+            "state": proof.state.value,
+            "reason": "timeout",
+            "never_entered_transport": True,
+            "broker_order_id": str(broker.order_id),
+        }
+        assert alt_a_rows(harness, "EXECUTION_ATTEMPT_ABANDONED") == ()
+        assert alt_a_rows(harness, "EXECUTION_SUBMIT_OUTCOME") == (
+            {
+                "execution_order_id": str(entry.id),
+                "account_id": built.modes.account_id,
+                "environment": built.environment,
+                "outcome": "ERROR",
+                "error_type": "ProviderError",
+            },
+        )
+        assert cas_escalations(harness) == [
+            *before,
+            ("ESCALATE", "HALTED", "Broker order contradicts durable never-sent proof"),
+        ]
+        assert harness.state.current() == SystemState.HALTED
+        assert sent == [
+            (CAS_NOT_ENTERED_NOTICE.format(env=built.environment), True, entry.order_id)
+        ]
     finally:
         await built.close()
