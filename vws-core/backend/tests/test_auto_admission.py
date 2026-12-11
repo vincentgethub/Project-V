@@ -8,10 +8,10 @@ import pytest
 
 from backend.core.config import Settings
 from backend.core.database import Order
-from backend.core.errors import ExecutionDisabledError
+from backend.core.errors import DataIntegrityError, ExecutionDisabledError
 from backend.core.system_state import SystemState
 from backend.domain.compliance_models import TradeRecord
-from backend.domain.models import PortfolioSnapshot, Position, Side
+from backend.domain.models import Intent, PortfolioSnapshot, Position, Side, TradeProposal
 from backend.execution.policy import live_ceiling_reasons
 from backend.tests.test_auto_execution import (
     AUTO,
@@ -1146,3 +1146,146 @@ def test_AX_42_exact_live_ceiling_boundary_and_first_excess(
         "loss": "daily loss",
     }[boundary]
     assert len(reasons) == 1 and expected in reasons[0]
+
+
+# ---- Block 44: exact AX-42 live-ceiling kill tests (execution.policy.live_ceiling_reasons). ----
+# Same BASE-selected file as the boundary test above; real Settings, TradeProposal and
+# PortfolioSnapshot validation, no broker. Every reason is compared as the whole exact tuple and
+# every refusal by exact type and message, so a mutant fails an assertion rather than crashing.
+
+B44_LIVE: dict[str, object] = {
+    "live_max_order_notional": Decimal(1000),
+    "live_max_daily_orders": 5,
+    "live_max_open_positions": 3,
+    "live_max_gross_exposure_pct": Decimal(1),
+    "live_max_risk_per_trade": Decimal("0.01"),
+    "live_daily_loss_limit": Decimal("0.02"),
+}
+
+
+def b44_inputs(h: Harness, **live: object) -> tuple[Settings, TradeProposal, PortfolioSnapshot]:
+    """Clean inputs: one 1-share AAPL entry at 100 with a 99 stop into a flat 10000 account."""
+    settings = Settings.validated_copy(h.settings.model_copy(update={**B44_LIVE, **live}))
+    proposal = make_proposal(
+        stop_price=Decimal(99), target_price=Decimal(103), account_id="offline-paper"
+    )
+    portfolio = PortfolioSnapshot.model_validate(
+        {
+            **h.request.portfolio.model_dump(),
+            "equity": Decimal(10000),
+            "day_start_equity": Decimal(10000),
+            "positions": {},
+            "open_orders": (),
+            "protective_stops": (),
+        }
+    )
+    return settings, proposal, portfolio
+
+
+def b44_reasons(
+    settings: Settings, proposal: TradeProposal, portfolio: PortfolioSnapshot, daily: int
+) -> tuple[str, ...]:
+    try:
+        return live_ceiling_reasons(settings, proposal, portfolio, daily)
+    except Exception as error:
+        raise AssertionError(f"unexpected {type(error).__name__}: {error}") from error
+
+
+def b44_refusal(
+    settings: Settings, proposal: TradeProposal, portfolio: PortfolioSnapshot, daily: int
+) -> Exception:
+    try:
+        result = live_ceiling_reasons(settings, proposal, portfolio, daily)
+    except Exception as error:
+        return error
+    raise AssertionError(f"nothing was raised; the call returned {result!r}")
+
+
+def test_AX_42_B44_clean_inputs_have_no_reason(harness: Harness) -> None:
+    settings, proposal, portfolio = b44_inputs(harness)
+    assert b44_reasons(settings, proposal, portfolio, 0) == ()
+
+
+@pytest.mark.parametrize("daily", [-1, True])
+def test_AX_42_B44_entry_count_must_be_a_nonnegative_int_exactly(
+    harness: Harness, daily: int
+) -> None:
+    settings, proposal, portfolio = b44_inputs(harness)
+    got = b44_refusal(settings, proposal, portfolio, daily)
+    assert type(got) is DataIntegrityError
+    assert str(got) == "Entry count must be a nonnegative integer"
+
+
+def test_AX_42_B44_a_missing_live_entry_stop_is_refused_exactly(harness: Harness) -> None:
+    settings, proposal, portfolio = b44_inputs(harness)
+    # Only a REDUCE/EXIT sell validates without a stop; the live ceiling refuses it by name.
+    unprotected = make_proposal(
+        side=Side.SELL,
+        intent=Intent.EXIT,
+        stop_price=None,
+        target_price=None,
+        account_id="offline-paper",
+    )
+    got = b44_refusal(settings, unprotected, portfolio, 0)
+    assert type(got) is DataIntegrityError
+    assert str(got) == "AX-42: live entry stop is unavailable"
+
+
+def test_AX_42_B44_total_open_risk_adds_the_new_trade_and_is_strict_at_the_ceiling(
+    harness: Harness,
+) -> None:
+    # The new trade risks (100 - 99) x 1 = 1 on a flat book; min(live, portfolio) x 10000 is the cap.
+    settings, proposal, portfolio = b44_inputs(harness, live_max_open_risk=Decimal("0.0001"))
+    assert b44_reasons(settings, proposal, portfolio, 0) == ()
+    below, proposal, portfolio = b44_inputs(harness, live_max_open_risk=Decimal("0.00005"))
+    assert b44_reasons(below, proposal, portfolio, 0) == ("AX-42: live total open-risk ceiling",)
+
+
+@pytest.mark.parametrize(
+    ("live", "expected"),
+    [
+        ({"live_max_order_notional": Decimal(99)}, "AX-42: live order notional ceiling"),
+        ({"live_max_gross_exposure_pct": Decimal("0.0099")}, "AX-42: live gross-exposure ceiling"),
+        ({"live_max_risk_per_trade": Decimal("0.0001")}, "AX-42: live per-trade risk ceiling"),
+    ],
+)
+def test_AX_42_B44_each_ceiling_names_itself_exactly(
+    harness: Harness, live: dict[str, object], expected: str
+) -> None:
+    settings, proposal, portfolio = b44_inputs(harness, **live)
+    assert b44_reasons(settings, proposal, portfolio, 0) == (expected,)
+
+
+def test_AX_42_B44_daily_entry_and_daily_loss_reasons_are_exact(harness: Harness) -> None:
+    settings, proposal, portfolio = b44_inputs(harness)
+    assert b44_reasons(settings, proposal, portfolio, 5) == ("AX-42: live daily entry ceiling",)
+    lost = portfolio.model_copy(update={"equity": Decimal(9800)})
+    assert b44_reasons(settings, proposal, lost, 0) == (
+        "AX-42: live daily loss blocks new entries",
+    )
+
+
+def test_AX_42_B44_a_zero_share_position_is_not_an_open_name(harness: Harness) -> None:
+    settings, proposal, portfolio = b44_inputs(harness, live_max_open_positions=1)
+    flat = portfolio.model_copy(
+        update={"positions": {"NVDA": Position(qty=0, avg_cost=Decimal(1), last_price=Decimal(1))}}
+    )
+    assert b44_reasons(settings, proposal, flat, 0) == ()
+    held = portfolio.model_copy(
+        update={"positions": {"NVDA": Position(qty=1, avg_cost=Decimal(1), last_price=Decimal(1))}}
+    )
+    assert b44_reasons(settings, proposal, held, 0) == ("AX-42: live open-position ceiling",)
+
+
+def test_AX_42_B44_a_pending_buy_counts_as_an_open_name_and_as_gross(harness: Harness) -> None:
+    from backend.domain.models import OpenOrder
+
+    # One pending BUY of 1 MSFT at 50: two names against a cap of one, and gross 150 vs 120.
+    pending = (OpenOrder(symbol="MSFT", side=Side.BUY, qty=1, limit_price=Decimal(50)),)
+    settings, proposal, portfolio = b44_inputs(harness, live_max_open_positions=1)
+    booked = portfolio.model_copy(update={"open_orders": pending})
+    assert b44_reasons(settings, proposal, booked, 0) == ("AX-42: live open-position ceiling",)
+    gross, proposal, portfolio = b44_inputs(harness, live_max_gross_exposure_pct=Decimal("0.012"))
+    assert b44_reasons(gross, proposal, portfolio, 0) == ()
+    booked = portfolio.model_copy(update={"open_orders": pending})
+    assert b44_reasons(gross, proposal, booked, 0) == ("AX-42: live gross-exposure ceiling",)
