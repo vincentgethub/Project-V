@@ -419,7 +419,7 @@ def test_workflows_publish_diagnostics_without_changing_native_command_or_gate()
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     mutations = workflow["jobs"]["mutations"]
     assert (
-        mutations["timeout-minutes"] == 120 and len(mutations["strategy"]["matrix"]["shard"]) == 135
+        mutations["timeout-minutes"] == 120 and len(mutations["strategy"]["matrix"]["shard"]) == 174
     )
     steps = mutations["steps"]
     native = next(

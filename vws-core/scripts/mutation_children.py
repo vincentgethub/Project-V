@@ -51,8 +51,8 @@ def child_counts(root: Path) -> dict[str, int]:
     require(set(counts) == {row["shard"] for row in source_parents(root)}, "split parent names")
     require(
         all(type(value) is int and value > 0 for value in counts.values())
-        and sum(counts.values()) == 135,
-        "135 child counts",
+        and sum(counts.values()) == 174,
+        "174 child counts",
     )
     return counts
 
@@ -247,7 +247,7 @@ def build_split(root: Path) -> dict[str, Any]:
                     "ids": ids,
                 }
             )
-    require(len(children) == 135 and all(row["ids"] for row in children), "135 nonempty jobs")
+    require(len(children) == 174 and all(row["ids"] for row in children), "174 nonempty jobs")
     keys = [key for row in children for key in row["ids"]]
     total = expected_total(root)
     require(len(keys) == len(set(keys)) == total, "current exactly-once inventory")
@@ -289,7 +289,7 @@ def prove_child_ownership(root: Path, data: dict[str, Any]) -> dict[str, Any]:
         )
     return {
         "parents": rows,
-        "jobs": 135,
+        "jobs": 174,
         "assigned": expected_total(root),
         "matched_owner_moves": 0,
         "missing": 0,
@@ -314,7 +314,7 @@ def main() -> int:
             (root / SPLIT_PATH).write_bytes(content)
         proof = prove_child_ownership(root, json.loads(content))
         print(
-            f"Child partition proof PASS: 63 parents; 135 nonempty children; {expected_total(root)} IDs exactly once; matched owner moves:",
+            f"Child partition proof PASS: 63 parents; 174 nonempty children; {expected_total(root)} IDs exactly once; matched owner moves:",
             proof["matched_owner_moves"],
         )
         return 0

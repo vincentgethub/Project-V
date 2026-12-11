@@ -274,7 +274,7 @@ def test_OPS_06_aggregate_requires_every_id_and_every_job(
         ROOT, directory, "test-commit", "timed_out" if fault == "matrix_timeout" else "success"
     )
     assert summary["passed"] is (fault in {"none", "approved"})
-    assert len(summary["jobs"]) == 135
+    assert len(summary["jobs"]) == 174
     if summary["passed"]:
         assert summary["reported"] == sum(len(ids) for ids in generated.values())
 

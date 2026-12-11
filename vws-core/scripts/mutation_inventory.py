@@ -1,4 +1,4 @@
-"""OPS-06: prove the approved 135-child partition against freshly generated IDs."""
+"""OPS-06: prove the approved 174-child partition against freshly generated IDs."""
 
 from __future__ import annotations
 
@@ -153,7 +153,7 @@ def load_shards(path: Path) -> tuple[Shard, ...]:
             )
         )
     names = [shard.name for shard in shards]
-    require(len(names) == len(set(names)) == 135, "expected 135 child jobs")
+    require(len(names) == len(set(names)) == 174, "expected 174 child jobs")
     require(len(seen) == expected_total(root), "missing or extra assigned IDs")
     return tuple(shards)
 
@@ -209,7 +209,7 @@ def prove_partition(
     checkout = _REPO_ROOT if root is None else root
     expected = {row["shard"]: row for row in build_split(checkout)["shards"]}
     require(
-        len(shards) == 135 and {shard.name for shard in shards} == set(expected), "child job names"
+        len(shards) == 174 and {shard.name for shard in shards} == set(expected), "child job names"
     )
     for shard in shards:
         row = expected[shard.name]
@@ -246,7 +246,7 @@ def build_manifest(root: Path, name: str) -> dict[str, Any]:
     inventory_hash = prove_partition(shards, generated, root)
     from scripts.mutation_c1 import chunk_shard
 
-    chunk = chunk_shard(root, name)  # an S2 kill-evidence chunk; None for the 135 normal children
+    chunk = chunk_shard(root, name)  # an S2 kill-evidence chunk; None for the 174 normal children
     require(chunk is not None or name in {s.name for s in shards}, "unknown current job")
     row = chunk if chunk is not None else next(s for s in shards if s.name == name)
     generated_for_job = set().union(*(generated[p] for p in row.paths))
@@ -286,7 +286,7 @@ def main() -> int:
         destination = Path(os.environ["RUNNER_TEMP"], "vws-mutation-shard.json")
         destination.write_text(json.dumps(manifest, ensure_ascii=True), encoding="utf-8")
         print(
-            f"Partition proof PASS: 18 files; 135 jobs; {expected_total(root)} freshly generated unique IDs; every ID owned exactly once"
+            f"Partition proof PASS: 18 files; 174 jobs; {expected_total(root)} freshly generated unique IDs; every ID owned exactly once"
         )
         print("Inventory SHA256:", manifest["inventory_sha256"])
         print("Shard:", manifest["shard"], "assigned:", manifest["expected_count"])
