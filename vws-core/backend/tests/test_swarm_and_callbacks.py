@@ -1256,3 +1256,92 @@ async def test_GD_06_click_context_is_fresh_scoped_and_restores_the_callers_cont
     assert captured[0][1]["cycle_id"] != captured[1][1]["cycle_id"]
     assert all(UUID(c[1]["cycle_id"]).version == 4 for c in captured)
     h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action,status,event", [("P", "PLACED", "TICKET_PLACED"), ("S", "SKIPPED", "TICKET_SKIPPED")]
+)
+async def test_GD_06_followup_records_exact_ticket_event_actor_and_texts(
+    harness: Harness, action: str, status: str, event: str
+) -> None:
+    from backend.core.database import SecurityEvent
+
+    h = harness
+    await deliver(h)
+    first = await h.gate.handle(click(h, action), acknowledge=ack)
+    assert (first.status, first.text) == ("HANDLED", "Ticket not approved or already handled.")
+    approved = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert approved.status == "TICKET" and approved.ticket_id is not None
+    placed = await h.gate.handle(click(h, action), acknowledge=ack)
+    assert (placed.status, placed.text, placed.ticket_id) == (
+        status,
+        "Recorded. Broker fills are checked separately.",
+        approved.ticket_id,
+    )
+    again = await h.gate.handle(click(h, action), acknowledge=ack)
+    assert (again.status, again.text) == ("HANDLED", "Ticket already handled.")
+    with Session(h.state.engine) as session:
+        events = list(session.scalars(select(TicketEvent)))
+        assert [(e.action, e.telegram_user_id, e.ticket_id) for e in events] == [
+            (event, 123, approved.ticket_id)
+        ]
+        audits = list(
+            session.scalars(select(SecurityEvent).where(SecurityEvent.kind == "CALLBACK_" + action))
+        )
+        assert [(a.telegram_user_id, a.detail) for a in audits] == [(123, {})] * 3
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_binding_mismatch_audit_has_exact_kind_and_actor(harness: Harness) -> None:
+    from backend.core.database import SecurityEvent
+
+    h = harness
+    await deliver(h)
+    result = await h.gate.handle(click(h, "A", message_id=999), acknowledge=ack)
+    assert (result.status, result.text) == ("IGNORED", None)
+    with Session(h.state.engine) as session:
+        audits = list(
+            session.scalars(
+                select(SecurityEvent).where(SecurityEvent.kind == "CALLBACK_BINDING_MISMATCH")
+            )
+        )
+        assert [(a.telegram_user_id, a.detail) for a in audits] == [(123, {})]
+    assert h.source.calls == count(h, TradeTicket) == 0
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_fresh_account_mismatch_has_exact_integrity_error(harness: Harness) -> None:
+    import re
+
+    from backend.core.errors import DataIntegrityError
+
+    h = harness
+    await deliver(h)
+    h.source.inputs = h.source.inputs.model_copy(
+        update={"portfolio": h.request.portfolio.model_copy(update={"account_id": "wrong-account"})}
+    )
+    message = "GD-06: fresh broker account differs"
+    with pytest.raises(DataIntegrityError, match=re.escape(message)) as caught:
+        await h.gate._handle(click(h, "A"), "A", proposal(h), ack)
+    assert type(caught.value) is DataIntegrityError and str(caught.value) == message
+    assert count(h, TradeTicket) == 0
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_rejection_records_exact_veto_actor(harness: Harness) -> None:
+    h = harness
+    alert = await deliver(h)
+    result = await h.gate.handle(click(h, "R"), acknowledge=ack)
+    assert (result.status, result.text) == ("REJECTED", "Rejected. No ticket.")
+    with Session(h.state.engine) as session:
+        rows = list(
+            session.scalars(select(ApprovalEvent).where(ApprovalEvent.alert_id == alert.id))
+        )
+        assert [(r.action, r.telegram_user_id, r.reasons) for r in rows] == [
+            ("USER_VETOED", 123, [])
+        ]
+    h.state.ledger.verify_chain()
