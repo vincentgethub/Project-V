@@ -1519,3 +1519,92 @@ async def test_AX_21_manual_only_watch_card_is_refused_with_exact_text(harness: 
     )
     assert not client.posts
     h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_21_refusal_consumption_ignores_another_orders_entry_record(
+    harness: Harness,
+) -> None:
+    from uuid import uuid4
+
+    from backend.core.database import Alert, AlertEvent, Order, ResearchReport
+    from backend.notifications.callbacks import callback_data
+
+    h = harness
+    first = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    h.gate.bind_auto(built, built.modes)
+    submitted = await h.gate.handle(click(h, "A"), acknowledge=_b50_ack)
+    assert submitted.status == "AUTO_SUBMITTED" and len(client.posts) == 1
+
+    proposal_id = uuid4()
+    with Session(h.state.engine) as session:
+        order = session.scalar(select(Order).where(Order.proposal_id == first.proposal_id))
+        assert order is not None
+        clone = {
+            "signal_id": order.signal_id,
+            "account_id": order.account_id,
+            "symbol": order.symbol,
+            "side": order.side,
+            "intent": order.intent,
+            "qty": order.qty,
+            "limit_price": order.limit_price,
+            "stop_price": order.stop_price,
+            "target_price": order.target_price,
+            "source": order.source,
+            "order_type": order.order_type,
+        }
+        alert_fields = {
+            "signal_id": first.signal_id,
+            "symbol": first.symbol,
+            "playbook": first.playbook,
+            "score": first.score,
+            "status": first.status,
+            "card_text": first.card_text,
+            "config_hash": first.config_hash,
+            "expires_at": first.expires_at,
+        }
+    h.state.ledger.append(
+        Order,
+        proposal_id=proposal_id,
+        client_order_id="vws-research-" + proposal_id.hex,
+        **clone,
+    )
+    second = h.state.ledger.append(Alert, proposal_id=proposal_id, **alert_fields)
+    h.state.ledger.append(
+        ResearchReport,
+        alert_id=second.id,
+        agent_name="desk_policy",
+        status="OK",
+        payload={"yaml_hash": h.config.config_hash},
+    )
+    h.state.ledger.append(
+        AlertEvent,
+        alert_id=second.id,
+        state="SENT",
+        telegram_chat_id=123,
+        telegram_message_id=456,
+        reason="fake offline delivery",
+    )
+    second_click = CallbackClick.model_validate(
+        dict(
+            user_id=123,
+            chat_id=123,
+            message_id=456,
+            chat_type="private",
+            data=callback_data("A", proposal_id, 123, h.settings),
+        )
+    )
+    built.modes.downgrade("PAUSE", actor="offline owner")
+    result = await h.gate.handle(second_click, acknowledge=_b50_ack)
+    assert (result.status, result.text) == ("FAILED", "Entry refused by fresh checks.")
+    assert h.state.ledger.current_alert_status(second.id) == "REVALIDATION_FAILED"
+    with Session(h.state.engine) as session:
+        rows = list(
+            session.scalars(select(ApprovalEvent).where(ApprovalEvent.alert_id == second.id))
+        )
+        assert [(r.action, r.telegram_user_id) for r in rows] == [("REVALIDATION_FAILED", 123)]
+    assert len(client.posts) == 1
+    h.state.ledger.verify_chain()

@@ -1633,3 +1633,243 @@ async def test_GD_06_fresh_refresh_is_bounded_by_the_thirty_second_deadline(
     result = await h.gate.handle(click(h, "A"), acknowledge=ack)
     assert result.status == "TICKET" and seen == [30]
     h.state.ledger.verify_chain()
+
+
+async def _b51_second_alert(h: Harness, first: Alert) -> Alert:
+    from uuid import uuid4
+
+    from backend.core.database import Order
+
+    proposal_id = uuid4()
+    with Session(h.state.engine) as session:
+        order = session.scalar(select(Order).where(Order.proposal_id == first.proposal_id))
+        assert order is not None
+        fields = {
+            "signal_id": order.signal_id,
+            "account_id": order.account_id,
+            "symbol": order.symbol,
+            "side": order.side,
+            "intent": order.intent,
+            "qty": order.qty,
+            "limit_price": order.limit_price,
+            "stop_price": order.stop_price,
+            "target_price": order.target_price,
+            "source": order.source,
+            "order_type": order.order_type,
+        }
+        alert_fields = {
+            "signal_id": first.signal_id,
+            "symbol": first.symbol,
+            "playbook": first.playbook,
+            "score": first.score,
+            "status": first.status,
+            "card_text": first.card_text,
+            "config_hash": first.config_hash,
+            "expires_at": first.expires_at,
+        }
+    h.state.ledger.append(
+        Order,
+        proposal_id=proposal_id,
+        client_order_id="vws-research-" + proposal_id.hex,
+        **fields,
+    )
+    return h.state.ledger.append(Alert, proposal_id=proposal_id, **alert_fields)
+
+
+def _b51_click(h: Harness, alert: Alert, action: str = "A") -> CallbackClick:
+    from typing import cast
+
+    from backend.notifications.callbacks import Action
+
+    return CallbackClick.model_validate(
+        dict(
+            user_id=123,
+            chat_id=123,
+            message_id=456,
+            chat_type="private",
+            data=callback_data(cast(Action, action), alert.proposal_id, 123, h.settings),
+        )
+    )
+
+
+def _b51_sent(h: Harness, alert: Alert, chat_id: int = 123) -> None:
+    h.state.ledger.append(
+        AlertEvent,
+        alert_id=alert.id,
+        state="SENT",
+        telegram_chat_id=chat_id,
+        telegram_message_id=456,
+        reason="fake offline delivery",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gap", ["other_alert_delivery", "other_alert_desk_policy"])
+async def test_GD_06_binding_never_borrows_another_alerts_delivery_or_desk_policy(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, gap: str
+) -> None:
+    from types import SimpleNamespace
+
+    h = harness
+    first = await deliver(h)
+    second = await _b51_second_alert(h, first)
+    assert first.id != second.id and count(h, Alert) == 2
+    if gap != "other_alert_delivery":
+        _b51_sent(h, second)
+        scalar = Session.scalar
+
+        def read(session: Session, statement: Any, *args: Any, **kwargs: Any) -> Any:
+            found = scalar(session, statement, *args, **kwargs)
+            if isinstance(found, ResearchReport) and found.agent_name == "desk_policy":
+                if found.alert_id == second.id:
+                    return None
+                return SimpleNamespace(payload=found.payload)
+            return found
+
+        monkeypatch.setattr(Session, "scalar", read)
+    outcome = await h.gate.handle(_b51_click(h, second), acknowledge=ack)
+    assert (outcome.status, outcome.text) == ("IGNORED", None)
+    assert h.source.calls == count(h, TradeTicket) == 0
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_delivery_to_another_chat_is_ignored(harness: Harness) -> None:
+    h = harness
+    result = await h.swarm.run(h.request)
+    assert result.status == "ALERT" and result.alert_id is not None
+    with Session(h.state.engine) as session:
+        alert = session.get(Alert, result.alert_id)
+        assert alert is not None
+    _b51_sent(h, alert, chat_id=999)
+    outcome = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert (outcome.status, outcome.text) == ("IGNORED", None)
+    assert h.source.calls == count(h, TradeTicket) == 0
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_fresh_refresh_requests_exactly_the_orders_symbol(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    await deliver(h)
+    requested: list[Any] = []
+    original = h.source.refresh
+
+    async def recording(symbol: str) -> FreshInputs:
+        requested.append(symbol)
+        return await original(symbol)
+
+    monkeypatch.setattr(h.source, "refresh", recording)
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert result.status == "TICKET" and requested == ["NVDA"]
+    h.state.ledger.verify_chain()
+
+
+def _b51_require_fundamentals(h: Harness) -> None:
+    h.config = YamlConfig.model_validate(
+        {
+            **h.config.model_dump(),
+            "fundamentals": {**h.config.fundamentals.model_dump(), "mode": "require"},
+        }
+    )
+    h.gate.config = h.config
+
+
+@pytest.mark.asyncio
+async def test_GD_06_filings_fetched_exactly_now_are_accepted(harness: Harness) -> None:
+    from backend.tests.test_fundamentals import evidence, synthetic
+
+    h = harness
+    await deliver(h)
+    filing = evidence(synthetic()).model_copy(update={"fetched_at": h.clock.now()})
+    h.source.inputs = h.source.inputs.model_copy(
+        update={"filings": filing, "expected_cik": filing.cik}
+    )
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert (result.status, h.state.current()) == ("TICKET", SystemState.RUNNING)
+    assert count(h, TradeTicket) == 1
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_FA_08_fresh_passing_filings_allow_a_required_entry_ticket(harness: Harness) -> None:
+    from backend.agents.fundamentals import compute_fundamentals, framework_allows
+    from backend.tests.test_fundamentals import evidence, synthetic
+
+    h = harness
+    _b51_require_fundamentals(h)
+    filing = evidence(synthetic()).model_copy(update={"fetched_at": h.clock.now()})
+
+    class Filings:
+        async def cik_for(self, symbol: str) -> str:
+            return filing.cik or ""
+
+        async def companyfacts(self, symbol: str) -> Any:
+            return filing
+
+    h.swarm = SwarmRunner(
+        h.settings,
+        h.config,
+        h.swarm.risk,
+        h.swarm.compliance,
+        h.state,
+        h.clock,
+        h.swarm.news_reader,
+        news=h.news,
+        fundamentals=Filings(),
+    )
+    h.gate = ApprovalGate(
+        h.settings, h.config, h.state, h.swarm.risk, h.swarm.compliance, h.clock, h.source
+    )
+    await deliver(h)
+    h.source.inputs = h.source.inputs.model_copy(
+        update={"filings": filing, "expected_cik": filing.cik}
+    )
+    fresh = compute_fundamentals(
+        h.gate.risk.cro.registry.get("NVDA"), filing, h.clock.now(), h.config.fundamentals
+    )
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert framework_allows(fresh, h.config.fundamentals)
+    assert result.status == "TICKET" and count(h, TradeTicket) == 1
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_late_quote_while_already_halted_writes_no_duplicate_halt_event(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    alert = await deliver(h)
+    h.state.escalate(SystemState.HALTED, "operator halted before approval")
+    evaluate = h.gate.compliance.evaluate
+
+    def stale(*args: Any, **kwargs: Any) -> Any:
+        result = evaluate(*args, **kwargs)
+        h.clock.current += timedelta(seconds=h.settings.stale_quote_seconds + 1)
+        return result
+
+    monkeypatch.setattr(h.gate.compliance, "evaluate", stale)
+    with Session(h.state.engine) as session:
+        before = session.get(SystemControl, 1)
+        assert before is not None and before.state == "HALTED"
+        version = before.version
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert result.status == "FAILED" and count(h, TradeTicket) == 0
+    with Session(h.state.engine) as session:
+        control = session.get(SystemControl, 1)
+        assert control is not None and (control.state, control.version) == ("HALTED", version)
+        events = list(
+            session.scalars(
+                select(SystemEvent).where(
+                    SystemEvent.reason == "GD-06: quote expired during fresh checks"
+                )
+            )
+        )
+        assert events == []
+        decisions = list(
+            session.scalars(select(ApprovalEvent).where(ApprovalEvent.alert_id == alert.id))
+        )
+        assert decisions[-1].action == "REVALIDATION_FAILED"
+    h.state.ledger.verify_chain()
