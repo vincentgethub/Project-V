@@ -37,7 +37,15 @@ from backend.tests.test_auto_execution import (
     fill_entry,
     journal_existing_partial_repair,
 )
-from backend.tests.test_swarm_and_callbacks import Harness, click, deliver, make_research_harness
+from backend.tests.test_swarm_and_callbacks import (
+    Harness,
+    click,
+    deliver,
+    make_research_harness,
+)
+from backend.tests.test_swarm_and_callbacks import (
+    proposal as proposal_of,
+)
 
 harness = make_research_harness
 
@@ -1385,3 +1393,129 @@ async def test_AX_hybrid_approval_refuses_each_bad_binding_with_exact_message(
         h.state.ledger.verify_chain()
     finally:
         await built.close()
+
+
+async def _b50_ack(text: str) -> None:
+    assert text == "Re-checking…"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("binding", ["missing_modes", "missing_executor"])
+async def test_AX_11_unbound_automatic_approval_halts_with_exact_configuration_error(
+    harness: Harness, binding: str
+) -> None:
+    h = harness
+    await deliver(h)
+    built = executor(h, FakeTradingClient(h))
+    if binding == "missing_executor":
+        h.gate.modes = built.modes
+    message = "AX-11: automatic approval has no guarded executor"
+    with pytest.raises(ConfigurationError) as caught:
+        await h.gate._handle(click(h, "A"), "A", proposal_of(h), _b50_ack)
+    assert type(caught.value) is ConfigurationError and str(caught.value) == message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_21_refused_hybrid_click_records_exact_actor_reason_and_text(
+    harness: Harness,
+) -> None:
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    h.gate.bind_auto(built, built.modes)
+    built.modes.downgrade("PAUSE", actor="offline owner")
+    result = await h.gate.handle(click(h, "A"), acknowledge=_b50_ack)
+    assert (result.status, result.text) == ("FAILED", "Entry refused by fresh checks.")
+    with Session(h.state.engine) as session:
+        rows = list(
+            session.scalars(select(ApprovalEvent).where(ApprovalEvent.alert_id == alert.id))
+        )
+        assert [(r.action, r.telegram_user_id, r.reasons) for r in rows] == [
+            (
+                "REVALIDATION_FAILED",
+                123,
+                [{"rule_id": "AX-21", "message": "Auto entry refused by fresh checks"}],
+            )
+        ]
+    assert not client.posts
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO, {**AUTO, "telegram_mask_amounts": True}], indirect=True)
+async def test_AX_21_hybrid_submission_acknowledgement_is_exact_paper_text(
+    harness: Harness,
+) -> None:
+    h = harness
+    await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    h.gate.bind_auto(built, built.modes)
+    result = await h.gate.handle(click(h, "A"), acknowledge=_b50_ack)
+    assert result.status == "AUTO_SUBMITTED" and len(client.posts) == 1
+    post = client.posts[0]
+    quantity = "•••" if h.settings.telegram_mask_amounts else str(post["qty"])
+    price = Decimal(str(post["limit_price"]))
+    assert result.text == (
+        f"PAPER · Submitted {quantity} {post['symbol']} BUY LIMIT "
+        f"${price:.2f}; fill and broker stops are monitored."
+    )
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_21_missing_lifecycle_on_refusal_has_exact_integrity_error(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from uuid import UUID
+
+    h = harness
+    await deliver(h)
+    built = executor(h, FakeTradingClient(h))
+    h.gate.bind_auto(built, built.modes)
+
+    def missing(session: Session, alert_id: UUID) -> None:
+        return None
+
+    async def refused(proposal_id: UUID, *, click: CallbackClick | None = None) -> Submission:
+        monkeypatch.setattr(h.state.ledger, "_latest_alert_event", missing)
+        raise ExecutionDisabledError("Synthetic missing lifecycle at refusal boundary")
+
+    monkeypatch.setattr(built, "enter", refused)
+    message = "AX-21: refusal lost its alert lifecycle"
+    with pytest.raises(DataIntegrityError) as caught:
+        await h.gate._handle(click(h, "A"), "A", proposal_of(h), _b50_ack)
+    assert type(caught.value) is DataIntegrityError and str(caught.value) == message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_21_manual_only_watch_card_is_refused_with_exact_text(harness: Harness) -> None:
+    h = harness
+    from backend.core.database import AlertEvent
+
+    manual = h.request.model_copy(update={"manual_only": True})
+    researched = await h.swarm.run(manual)
+    assert researched.status == "ALERT" and researched.alert_id is not None
+    h.state.ledger.append(
+        AlertEvent,
+        alert_id=researched.alert_id,
+        state="SENT",
+        telegram_chat_id=123,
+        telegram_message_id=456,
+        reason="fake offline delivery",
+    )
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    h.gate.bind_auto(built, built.modes)
+    result = await h.gate.handle(click(h, "A"), acknowledge=_b50_ack)
+    assert (result.status, result.text) == (
+        "FAILED",
+        "Watch cards are manual only; automatic order refused.",
+    )
+    assert not client.posts
+    h.state.ledger.verify_chain()

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -1344,4 +1345,291 @@ async def test_GD_06_rejection_records_exact_veto_actor(harness: Harness) -> Non
         assert [(r.action, r.telegram_user_id, r.reasons) for r in rows] == [
             ("USER_VETOED", 123, [])
         ]
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_expired_or_handled_card_has_exact_public_text(harness: Harness) -> None:
+    h = harness
+    alert = await deliver(h)
+    assert (await h.gate.handle(click(h, "R"), acknowledge=ack)).status == "REJECTED"
+    again = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert (again.status, again.text) == ("HANDLED", "Expired or already handled.")
+    assert h.state.ledger.current_alert_status(alert.id) == "REJECTED"
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_decision_racing_the_fresh_checks_has_exact_already_handled_text(
+    harness: Harness,
+) -> None:
+    h = harness
+    alert = await deliver(h)
+    h.source.hook = lambda: h.state.ledger.append(
+        ApprovalEvent, alert_id=alert.id, action="USER_VETOED", telegram_user_id=123, reasons=[]
+    )
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert (result.status, result.text) == ("HANDLED", "Already handled.")
+    assert count(h, TradeTicket) == 0 and count(h, ApprovalEvent) == 1
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_missing_state_control_has_exact_integrity_error(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    await deliver(h)
+    evaluate, scalar = h.gate.compliance.evaluate, Session.scalar
+    consumed = False
+
+    def read(session: Session, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal consumed
+        if not consumed and any(
+            table.name == "system_control" for table in statement.get_final_froms()
+        ):
+            consumed = True
+            return None
+        return scalar(session, statement, *args, **kwargs)
+
+    def checked(*args: Any, **kwargs: Any) -> Any:
+        result = evaluate(*args, **kwargs)
+        monkeypatch.setattr(Session, "scalar", read)
+        return result
+
+    monkeypatch.setattr(h.gate.compliance, "evaluate", checked)
+    message = "GD-06: approval state control missing"
+    with pytest.raises(DataIntegrityError) as caught:
+        await h.gate._handle(click(h, "A"), "A", proposal(h), ack)
+    assert consumed and type(caught.value) is DataIntegrityError
+    assert str(caught.value) == message
+    assert count(h, TradeTicket) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [0, True, 1.0])
+async def test_PR_04_fresh_size_must_be_a_whole_share_count_within_the_order(
+    harness: Harness, allowed: Any
+) -> None:
+    h = harness
+    await deliver(h)
+
+    async def sized(proposal: TradeProposal, inputs: FreshInputs) -> Any:
+        return allowed
+
+    h.gate.size_entry = sized
+    if allowed == 0:
+        result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+        assert (result.status, result.text) == (
+            "FAILED",
+            "Fresh checks vetoed this setup. No ticket.",
+        )
+    else:
+        message = "PR-04: fresh manual sizing may only reduce whole shares"
+        with pytest.raises(DataIntegrityError) as caught:
+            await h.gate._handle(click(h, "A"), "A", proposal(h), ack)
+        assert type(caught.value) is DataIntegrityError and str(caught.value) == message
+    assert count(h, TradeTicket) == 0
+
+
+@pytest.mark.asyncio
+async def test_GD_06_manual_approval_persists_exact_actor_and_evidence_keys(
+    harness: Harness,
+) -> None:
+    from backend.core.database import ComplianceCheck, RiskRuleResult
+
+    h = harness
+    alert = await deliver(h)
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert result.status == "TICKET"
+    with Session(h.state.engine) as session:
+        approvals = list(
+            session.scalars(select(ApprovalEvent).where(ApprovalEvent.alert_id == alert.id))
+        )
+        assert [(a.action, a.telegram_user_id) for a in approvals] == [("MANUALLY_APPROVED", 123)]
+        assert approvals[0].reasons and all(
+            set(row) == {"rule_id", "passed", "severity", "observed", "limit", "message"}
+            or "rule_id" in row
+            for row in approvals[0].reasons
+        )
+        risk_rows = list(session.scalars(select(RiskRuleResult)))
+        compliance_rows = list(session.scalars(select(ComplianceCheck)))
+        assert risk_rows and compliance_rows
+        assert all(set(r.observed) == {"text"} and set(r.limit) == {"text"} for r in risk_rows)
+        assert all(
+            set(c.observed) == {"text"} and set(c.limit) == {"text"} for c in compliance_rows
+        )
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_manual_veto_persists_exact_evidence_keys(harness: Harness) -> None:
+    from backend.core.database import ComplianceCheck, RiskRuleResult
+
+    h = harness
+    alert = await deliver(h)
+    h.source.inputs = h.source.inputs.model_copy(
+        update={
+            "market": h.source.inputs.market.model_copy(update={"status": MarketStatus.SUSPECT})
+        }
+    )
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert (result.status, result.text) == ("FAILED", "Fresh checks vetoed this setup. No ticket.")
+    with Session(h.state.engine) as session:
+        approvals = list(
+            session.scalars(select(ApprovalEvent).where(ApprovalEvent.alert_id == alert.id))
+        )
+        assert [(a.action, a.telegram_user_id) for a in approvals] == [("REVALIDATION_FAILED", 123)]
+        assert approvals[0].reasons and all(
+            set(row) == {"rule_id", "message"} or "rule_id" in row for row in approvals[0].reasons
+        )
+        assert list(session.scalars(select(RiskRuleResult)))
+        assert list(session.scalars(select(ComplianceCheck)))
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gap", ["undelivered", "no_desk_policy", "wrong_desk_policy"])
+async def test_GD_06_incomplete_card_binding_is_ignored_without_fresh_checks(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, gap: str
+) -> None:
+    from backend.core.database import ResearchReport
+
+    h = harness
+    result = await h.swarm.run(h.request)
+    assert result.status == "ALERT" and result.alert_id is not None
+    with Session(h.state.engine) as session:
+        alert = session.get(Alert, result.alert_id)
+        assert alert is not None
+    if gap != "undelivered":
+        h.state.ledger.append(
+            AlertEvent,
+            alert_id=alert.id,
+            state="SENT",
+            telegram_chat_id=123,
+            telegram_message_id=456,
+            reason="fake offline delivery",
+        )
+        scalar = Session.scalar
+
+        def read(session: Session, statement: Any, *args: Any, **kwargs: Any) -> Any:
+            found = scalar(session, statement, *args, **kwargs)
+            if isinstance(found, ResearchReport) and found.agent_name == "desk_policy":
+                if gap == "no_desk_policy":
+                    return None
+                return SimpleNamespace(payload={"yaml_hash": "0" * 64})
+            return found
+
+        monkeypatch.setattr(Session, "scalar", read)
+    outcome = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert (outcome.status, outcome.text) == ("IGNORED", None)
+    assert h.source.calls == count(h, TradeTicket) == 0
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_quote_exactly_at_the_stale_limit_is_still_fresh(harness: Harness) -> None:
+    h = harness
+    await deliver(h)
+    limit = h.settings.stale_quote_seconds
+    h.source.inputs = h.source.inputs.model_copy(
+        update={
+            "market": h.source.inputs.market.model_copy(
+                update={"last_price_ts": h.clock.now() - timedelta(seconds=limit)}
+            )
+        }
+    )
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert result.status == "TICKET" and h.state.current() == SystemState.RUNNING
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_FA_08_fresh_fundamental_failure_persists_exact_rule_and_joined_reasons(
+    harness: Harness,
+) -> None:
+    import hashlib
+
+    from backend.agents.fundamentals import compute_fundamentals
+    from backend.data.sec_edgar import SecPayload
+    from backend.tests.test_fundamentals import synthetic
+
+    h = harness
+    data = synthetic()
+    data["cik"] = 1045810
+    for tag in ("StockholdersEquity", "LongTermDebt", "CashAndCashEquivalentsAtCarryingValue"):
+        row = dict(data["facts"]["us-gaap"][tag]["units"]["USD"][0])
+        row.update(end="2025-06-30", filed="2025-08-01")
+        data["facts"]["us-gaap"][tag]["units"]["USD"].append(row)
+    raw = json.dumps(data, separators=(",", ":")).encode()
+    filing = SecPayload(
+        kind="COMPANYFACTS",
+        cik="0001045810",
+        fetched_at=h.clock.now(),
+        raw=raw,
+        data_sha256=hashlib.sha256(raw).hexdigest(),
+    )
+
+    class Filings:
+        async def cik_for(self, symbol: str) -> str:
+            return filing.cik or ""
+
+        async def companyfacts(self, symbol: str) -> SecPayload:
+            return filing
+
+    h.config = YamlConfig.model_validate(
+        {
+            **h.config.model_dump(),
+            "fundamentals": {**h.config.fundamentals.model_dump(), "mode": "require"},
+        }
+    )
+    h.swarm = SwarmRunner(
+        h.settings,
+        h.config,
+        h.swarm.risk,
+        h.swarm.compliance,
+        h.state,
+        h.clock,
+        h.swarm.news_reader,
+        news=h.news,
+        fundamentals=Filings(),
+    )
+    h.gate = ApprovalGate(
+        h.settings, h.config, h.state, h.swarm.risk, h.swarm.compliance, h.clock, h.source
+    )
+    alert = await deliver(h)
+    assert h.source.inputs.filings is None
+    expected = compute_fundamentals(
+        h.gate.risk.cro.registry.get("NVDA"), None, h.clock.now(), h.config.fundamentals
+    )
+    assert len(expected.failure_reasons) >= 1
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert result.status == "FAILED" and count(h, TradeTicket) == 0
+    with Session(h.state.engine) as session:
+        rows = list(
+            session.scalars(select(ApprovalEvent).where(ApprovalEvent.alert_id == alert.id))
+        )
+        assert rows[-1].action == "REVALIDATION_FAILED"
+        assert {"rule_id": "FA-08", "message": "; ".join(expected.failure_reasons)} in rows[
+            -1
+        ].reasons
+    h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_GD_06_fresh_refresh_is_bounded_by_the_thirty_second_deadline(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    await deliver(h)
+    seen: list[float | None] = []
+    real_timeout = asyncio.timeout
+
+    def spy(delay: float | None) -> Any:
+        seen.append(delay)
+        return real_timeout(delay)
+
+    monkeypatch.setattr(asyncio, "timeout", spy)
+    result = await h.gate.handle(click(h, "A"), acknowledge=ack)
+    assert result.status == "TICKET" and seen == [30]
     h.state.ledger.verify_chain()
