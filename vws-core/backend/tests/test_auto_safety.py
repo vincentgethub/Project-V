@@ -1,5 +1,8 @@
 """AX-30/31: entry faults preserve only independently provable held protection."""
 
+import signal
+from collections.abc import Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -5970,49 +5973,26 @@ class _CancelPollDidNotTerminate(AssertionError):
     """The cancellation confirmation poll kept running after its deadline had passed."""
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("harness", [AUTO], indirect=True)
-async def test_SEC_73_cancel_confirmation_at_its_deadline_terminates(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """At loop time == deadline the poll must stop and report the unresolved legs."""
-    import asyncio
-    import re
-    import signal
+def _deadline_watchdog_expired(*_: object) -> None:
+    raise _CancelPollDidNotTerminate("cancellation poll did not stop at its deadline")
 
-    from backend.tests.test_v_execution import variant
 
-    def expired(*_: object) -> None:
-        raise _CancelPollDidNotTerminate("cancellation poll did not stop at its deadline")
-
-    variant(harness, "SPLIT_1R")
-    alert = await deliver(harness)
-    client = FakeTradingClient(harness)
-    built = executor(harness, client)
-    loop = asyncio.get_running_loop()
-    real_time = loop.time
-    previous = signal.signal(signal.SIGALRM, expired)
+@contextmanager
+def _cancel_poll_watchdog(seconds: float) -> Iterator[None]:
+    previous = signal.signal(signal.SIGALRM, _deadline_watchdog_expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
-        await built.enter(alert.proposal_id)
-        harness.state.escalate(SystemState.HALTED, "offline deadline boundary")
-        entries = tuple(row for row in built._instructions() if row.role == "ENTRY")
-        deadline = loop.time()
-        monkeypatch.setattr(loop, "time", lambda: deadline)
-        expected = "Cancellation confirmation unresolved for legs: " + ", ".join(
-            row.client_order_id for row in entries
-        )
-        signal.setitimer(signal.ITIMER_REAL, 10)
-        with pytest.raises(ReconciliationError, match="^" + re.escape(expected) + "$") as caught:
-            await built._finalize_entry_cancellation(
-                entries[0], reason="offline deadline boundary", deadline=deadline
-            )
-        assert str(caught.value) == expected
-        harness.state.ledger.verify_chain()
+        yield
+    except _CancelPollDidNotTerminate:
+        raise
+    except Exception as error:
+        # The watchdog can fire inside a ledger transaction, which wraps it.
+        if isinstance(error.__cause__, _CancelPollDidNotTerminate):
+            raise error.__cause__ from None
+        raise
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
-        monkeypatch.setattr(loop, "time", real_time)
-        await built.close()
 
 
 @pytest.mark.asyncio
@@ -6020,8 +6000,9 @@ async def test_SEC_73_cancel_confirmation_at_its_deadline_terminates(
 async def test_SEC_73_cancel_poll_sleep_never_outlasts_its_deadline(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each poll sleep is capped by the time left before the cancellation deadline."""
+    """The last poll sleep before the deadline is shorter than the 0.05 s poll interval."""
     import asyncio
+    import sys
 
     from backend.tests.test_async_reader import VirtualLoopClock
     from backend.tests.test_v_execution import variant
@@ -6031,35 +6012,73 @@ async def test_SEC_73_cancel_poll_sleep_never_outlasts_its_deadline(
 
     class PendingCancelBroker(FakeTradingClient):
         def cancel_order_by_id(self, order_id: Any) -> None:
-            self.orders_by_id(order_id)["status"] = "pending_cancel"
-
-        def orders_by_id(self, order_id: Any) -> dict[str, Any]:
-            return next(row for row in self.orders.values() if row["id"] == str(order_id))
+            next(row for row in self.orders.values() if row["id"] == str(order_id))["status"] = (
+                "pending_cancel"
+            )
 
     client = PendingCancelBroker(harness)
     built = executor(harness, client)
     real_sleep = asyncio.sleep
     requested: list[float] = []
-    virtual = VirtualLoopClock()
-
-    import sys
 
     async def record(delay: float, *args: Any, **kwargs: Any) -> Any:
-        caller = sys._getframe(1)
-        if caller.f_code.co_name.endswith("_finalize_entry_cancellation"):
+        # mutmut runs the body as ..._finalize_entry_cancellation__mutmut_orig.
+        if "_finalize_entry_cancellation" in sys._getframe(1).f_code.co_name:
             requested.append(delay)
         return await real_sleep(delay, *args, **kwargs)
 
+    virtual = VirtualLoopClock()
     try:
         await built.enter(alert.proposal_id)
         harness.state.escalate(SystemState.HALTED, "offline bounded panic")
         monkeypatch.setattr(asyncio, "sleep", record)
-        with pytest.raises(ReconciliationError):
-            await built.cancel_unfilled_entries()
+        with _cancel_poll_watchdog(10):
+            with pytest.raises(ReconciliationError):
+                await built.cancel_unfilled_entries()
         monkeypatch.setattr(asyncio, "sleep", real_sleep)
-        assert requested and max(requested) <= 0.05
+        assert requested and min(requested) < 0.05 and max(requested) <= 0.05
         harness.state.ledger.verify_chain()
     finally:
         monkeypatch.setattr(asyncio, "sleep", real_sleep)
         await built.close()
         virtual.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_SEC_73_cancel_confirmation_at_its_deadline_terminates(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At loop time == deadline the poll must stop and report the unresolved legs."""
+    import asyncio
+    import re
+
+    from backend.tests.test_v_execution import variant
+
+    variant(harness, "SPLIT_1R")
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    try:
+        await built.enter(alert.proposal_id)
+        harness.state.escalate(SystemState.HALTED, "offline deadline boundary")
+        entries = tuple(row for row in built._instructions() if row.role == "ENTRY")
+        deadline = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: deadline)
+        expected = "Cancellation confirmation unresolved for legs: " + ", ".join(
+            row.client_order_id for row in entries
+        )
+        with _cancel_poll_watchdog(10):
+            with pytest.raises(
+                ReconciliationError, match="^" + re.escape(expected) + "$"
+            ) as caught:
+                await built._finalize_entry_cancellation(
+                    entries[0], reason="offline deadline boundary", deadline=deadline
+                )
+        assert str(caught.value) == expected
+        harness.state.ledger.verify_chain()
+    finally:
+        monkeypatch.setattr(loop, "time", real_time)
+        await built.close()
