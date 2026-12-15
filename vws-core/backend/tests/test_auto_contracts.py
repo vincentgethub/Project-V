@@ -10,8 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
-from sqlalchemy.engine import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from backend.core.clock import FrozenClock
@@ -31,6 +30,7 @@ from backend.execution.models import Submission
 from backend.execution.modes import ModeStore
 from backend.net.egress import EgressPolicy, build_allowlist
 from backend.notifications.callbacks import CallbackClick
+from backend.tests import test_swarm_and_callbacks
 from backend.tests.test_auto_execution import (
     AUTO,
     FakeTradingClient,
@@ -42,7 +42,6 @@ from backend.tests.test_swarm_and_callbacks import (
     Harness,
     click,
     deliver,
-    make_research_harness,
 )
 from backend.tests.test_swarm_and_callbacks import (
     proposal as proposal_of,
@@ -66,7 +65,8 @@ class _HarnessBuiltInTest:
             built: Harness | None = None
             error: Exception | None = None
             try:
-                built = make_research_harness(self._engine, self._request)
+                build_harness = vars(test_swarm_and_callbacks.make_research_harness)["__wrapped__"]
+                built = build_harness(self._engine, self._request)
             except Exception as caught:
                 error = caught
             assert error is None, f"research harness build raised {type(error).__name__}: {error}"
@@ -78,37 +78,73 @@ class _HarnessBuiltInTest:
     def settings(self) -> Any:
         return self._get().settings
 
+    @settings.setter
+    def settings(self, value: Any) -> None:
+        self._get().settings = value
+
     @property
     def config(self) -> Any:
         return self._get().config
+
+    @config.setter
+    def config(self, value: Any) -> None:
+        self._get().config = value
 
     @property
     def clock(self) -> Any:
         return self._get().clock
 
+    @clock.setter
+    def clock(self, value: Any) -> None:
+        self._get().clock = value
+
     @property
     def state(self) -> Any:
         return self._get().state
+
+    @state.setter
+    def state(self, value: Any) -> None:
+        self._get().state = value
 
     @property
     def swarm(self) -> Any:
         return self._get().swarm
 
+    @swarm.setter
+    def swarm(self, value: Any) -> None:
+        self._get().swarm = value
+
     @property
     def request(self) -> Any:
         return self._get().request
+
+    @request.setter
+    def request(self, value: Any) -> None:
+        self._get().request = value
 
     @property
     def source(self) -> Any:
         return self._get().source
 
+    @source.setter
+    def source(self, value: Any) -> None:
+        self._get().source = value
+
     @property
     def news(self) -> Any:
         return self._get().news
 
+    @news.setter
+    def news(self, value: Any) -> None:
+        self._get().news = value
+
     @property
     def gate(self) -> Any:
         return self._get().gate
+
+    @gate.setter
+    def gate(self, value: Any) -> None:
+        self._get().gate = value
 
 
 @pytest.fixture(name="harness")
