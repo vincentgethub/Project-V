@@ -1608,3 +1608,56 @@ async def test_AX_21_refusal_consumption_ignores_another_orders_entry_record(
         assert [(r.action, r.telegram_user_id) for r in rows] == [("REVALIDATION_FAILED", 123)]
     assert len(client.posts) == 1
     h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    ("portfolio_age", "quote_age", "submitted"),
+    [
+        (timedelta(0), timedelta(0), True),
+        (timedelta(0), "limit", True),
+        ("limit+1us", timedelta(0), False),
+        (timedelta(0), "limit+1us", False),
+    ],
+)
+async def test_AX_final_freshness_guard_uses_both_inclusive_stale_limits(
+    harness: Harness, portfolio_age: object, quote_age: object, submitted: bool
+) -> None:
+    """The final submit guard blocks when either snapshot is stale, and accepts a quote at the limit."""
+    h = harness
+    await deliver(h)
+    limit = timedelta(seconds=h.settings.stale_quote_seconds)
+    now = h.clock.now()
+
+    def age(value: object) -> timedelta:
+        if value == "limit":
+            return limit
+        if value == "limit+1us":
+            return limit + timedelta(microseconds=1)
+        assert isinstance(value, timedelta)
+        return value
+
+    inputs = h.source.inputs
+    h.source.inputs = inputs.model_copy(
+        update={
+            "portfolio": inputs.portfolio.model_copy(
+                update={"as_of": now - age(portfolio_age)} if portfolio_age != timedelta(0) else {}
+            ),
+            "market": inputs.market.model_copy(
+                update={"last_price_ts": now - age(quote_age)} if quote_age != timedelta(0) else {}
+            ),
+        }
+    )
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    h.gate.bind_auto(built, built.modes)
+    try:
+        result = await h.gate.handle(click(h, "A"), acknowledge=_b50_ack)
+        if submitted:
+            assert result.status == "AUTO_SUBMITTED" and len(client.posts) == 1
+        else:
+            assert not client.posts and result.status != "AUTO_SUBMITTED"
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()

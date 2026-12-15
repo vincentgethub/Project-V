@@ -1714,7 +1714,15 @@ async def test_GD_06_binding_never_borrows_another_alerts_delivery_or_desk_polic
     first = await deliver(h)
     second = await _b51_second_alert(h, first)
     assert first.id != second.id and count(h, Alert) == 2
-    if gap != "other_alert_delivery":
+    if gap == "other_alert_delivery":
+        h.state.ledger.append(
+            ResearchReport,
+            alert_id=second.id,
+            agent_name="desk_policy",
+            status="OK",
+            payload={"yaml_hash": h.config.config_hash},
+        )
+    else:
         _b51_sent(h, second)
         scalar = Session.scalar
 

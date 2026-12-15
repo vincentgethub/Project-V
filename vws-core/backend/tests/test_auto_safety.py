@@ -5964,3 +5964,102 @@ async def test_AX_30_recovery_never_guesses_holdings_or_overlaps_unknown_sell(
     if fault != "repair_rejection":
         assert parent["status"] == "partially_filled"
     h.state.ledger.verify_chain()
+
+
+class _CancelPollDidNotTerminate(AssertionError):
+    """The cancellation confirmation poll kept running after its deadline had passed."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_SEC_73_cancel_confirmation_at_its_deadline_terminates(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At loop time == deadline the poll must stop and report the unresolved legs."""
+    import asyncio
+    import re
+    import signal
+
+    from backend.tests.test_v_execution import variant
+
+    def expired(*_: object) -> None:
+        raise _CancelPollDidNotTerminate("cancellation poll did not stop at its deadline")
+
+    variant(harness, "SPLIT_1R")
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        await built.enter(alert.proposal_id)
+        harness.state.escalate(SystemState.HALTED, "offline deadline boundary")
+        entries = tuple(row for row in built._instructions() if row.role == "ENTRY")
+        deadline = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: deadline)
+        expected = "Cancellation confirmation unresolved for legs: " + ", ".join(
+            row.client_order_id for row in entries
+        )
+        signal.setitimer(signal.ITIMER_REAL, 10)
+        with pytest.raises(ReconciliationError, match="^" + re.escape(expected) + "$") as caught:
+            await built._finalize_entry_cancellation(
+                entries[0], reason="offline deadline boundary", deadline=deadline
+            )
+        assert str(caught.value) == expected
+        harness.state.ledger.verify_chain()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        monkeypatch.setattr(loop, "time", real_time)
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [{**AUTO, "panic_cancel_timeout_seconds": 1}], indirect=True)
+async def test_SEC_73_cancel_poll_sleep_never_outlasts_its_deadline(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each poll sleep is capped by the time left before the cancellation deadline."""
+    import asyncio
+
+    from backend.tests.test_async_reader import VirtualLoopClock
+    from backend.tests.test_v_execution import variant
+
+    variant(harness, "SPLIT_1R")
+    alert = await deliver(harness)
+
+    class PendingCancelBroker(FakeTradingClient):
+        def cancel_order_by_id(self, order_id: Any) -> None:
+            self.orders_by_id(order_id)["status"] = "pending_cancel"
+
+        def orders_by_id(self, order_id: Any) -> dict[str, Any]:
+            return next(row for row in self.orders.values() if row["id"] == str(order_id))
+
+    client = PendingCancelBroker(harness)
+    built = executor(harness, client)
+    real_sleep = asyncio.sleep
+    requested: list[float] = []
+    virtual = VirtualLoopClock()
+
+    import sys
+
+    async def record(delay: float, *args: Any, **kwargs: Any) -> Any:
+        caller = sys._getframe(1)
+        if caller.f_code.co_name.endswith("_finalize_entry_cancellation"):
+            requested.append(delay)
+        return await real_sleep(delay, *args, **kwargs)
+
+    try:
+        await built.enter(alert.proposal_id)
+        harness.state.escalate(SystemState.HALTED, "offline bounded panic")
+        monkeypatch.setattr(asyncio, "sleep", record)
+        with pytest.raises(ReconciliationError):
+            await built.cancel_unfilled_entries()
+        monkeypatch.setattr(asyncio, "sleep", real_sleep)
+        assert requested and max(requested) <= 0.05
+        harness.state.ledger.verify_chain()
+    finally:
+        monkeypatch.setattr(asyncio, "sleep", real_sleep)
+        await built.close()
+        virtual.close()
