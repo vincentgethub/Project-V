@@ -1,11 +1,12 @@
 # Project V progress
-Last updated: December 14, 2026 - owner update for the local mutation-test work of Blocks 49 to 53
+Last updated: December 14, 2026 - owner update for the local mutation-test work of Blocks 49 to 55
 ## Where things stand
 Research, tickets, paper auto, account/tax reports and fake drills pass offline checks.
 Local mutation-test work, Blocks 49 to 53 (not pushed yet): approval click handler
 caught by tests in 118 of 130 cases (Blocks 49, 50, 51, 52 caught 24, 84, 9, 1).
 Both cancellation checks that timed out in CI now fail in about 35 seconds.
 Groups that hit the time limit: survivors reran every selected test; two checks hung.
+Blocks 54 and 55: the cancellation sleep check was made repeatable and two more entry checks now fail by assertion.
 Safety defaults unchanged: manual mode, paper trading, live trading off, no money movement.
 Validation, split exits and readiness reporting pass offline checks.
 Readiness stays NOT YET: real evidence and drift are UNVERIFIED.
@@ -49,7 +50,6 @@ No real trading edge or READY verdict has been established.
 See SETUPTOOLS_SECURITY_BUMP.md: provenance, compiler scope and verification.
 Verified security commit/push follows; hourly continuation collects the CI report.
 Setup remains deferred; missing credentials never count as a pass.
-
 ## Safety status
 ALPACA-only state. MANUAL_CSV refuses startup. MANUAL paper defaults; live is locked.
 Live still needs paper history/report, account/tax completion, an emergency
