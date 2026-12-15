@@ -3268,3 +3268,37 @@ def test_CRO_sizing_fault_is_audited_under_the_risk_namespace(
     assert caplog.record_tuples == [
         ("backend.risk.risk_cro", logging.ERROR, "risk_sizing_fault reason=" + expected)
     ]
+
+
+def test_CRO_01_to_12_plain_paper_entry_is_approved_without_raising(
+    clock: FrozenClock,
+    risk_calendar: MarketCalendar,
+) -> None:
+    """A plain one-share paper entry is approved; a CRO fault must fail this assertion."""
+    error: Exception | None = None
+    verdict = None
+    try:
+        cro = ChiefRiskOfficer(
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
+        )
+        verdict = cro.evaluate(
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        )
+    except Exception as caught:
+        error = caught
+    assert error is None, f"CRO raised {type(error).__name__}: {error}"
+    assert verdict is not None
+    assert verdict.decision == Decision.APPROVED
+    assert [rule.rule_id for rule in verdict.results] == [
+        f"CRO-{number:02d}" for number in range(1, 15)
+    ]
+    assert all(rule.passed for rule in verdict.results if rule.severity == Severity.BLOCK)

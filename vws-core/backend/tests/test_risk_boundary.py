@@ -1043,3 +1043,27 @@ def test_CRO_10_concurrent_host_reset_preserves_the_persisted_session_entry_bloc
         assert gate.state.current() == SystemState.RUNNING
     assert reset and marks.daily_loss_blocked(NOW)
     gate.state.ledger.verify_chain()
+
+
+def test_R_02_plain_approval_passes_the_boundary_check_without_raising(
+    engine: Engine,
+    boundary_cro: ChiefRiskOfficer,
+) -> None:
+    """A plain approval passes the boundary check unchanged; a boundary fault fails this assertion."""
+    error: Exception | None = None
+    gate = None
+    original = None
+    checked = None
+    try:
+        gate = boundary(engine, boundary_cro)
+        original = boundary_cro.evaluate(
+            trade(), book(), quote(), SystemState.RUNNING, NOW, deployable=capital()
+        )
+        checked = gate._checked(original, trade(), book(), quote())
+    except Exception as caught:
+        error = caught
+    assert error is None, f"risk boundary raised {type(error).__name__}: {error}"
+    assert original is not None and gate is not None
+    assert original.decision == Decision.APPROVED
+    assert checked == original
+    assert gate.state.current() == SystemState.RUNNING
