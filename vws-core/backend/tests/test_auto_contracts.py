@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from backend.core.clock import FrozenClock
@@ -47,7 +48,73 @@ from backend.tests.test_swarm_and_callbacks import (
     proposal as proposal_of,
 )
 
-harness = make_research_harness
+
+class _HarnessBuiltInTest:
+    """AX-15: build the research harness on first use, inside the test call.
+
+    A broken harness build then fails the test body with an explicit assertion
+    naming the exact exception type and message, instead of a fixture setup error.
+    """
+
+    def __init__(self, engine: Engine, request: pytest.FixtureRequest) -> None:
+        self._engine = engine
+        self._request = request
+        self._built: Harness | None = None
+
+    def _get(self) -> Harness:
+        if self._built is None:
+            built: Harness | None = None
+            error: Exception | None = None
+            try:
+                built = make_research_harness(self._engine, self._request)
+            except Exception as caught:
+                error = caught
+            assert error is None, f"research harness build raised {type(error).__name__}: {error}"
+            assert isinstance(built, Harness)
+            self._built = built
+        return self._built
+
+    @property
+    def settings(self) -> Any:
+        return self._get().settings
+
+    @property
+    def config(self) -> Any:
+        return self._get().config
+
+    @property
+    def clock(self) -> Any:
+        return self._get().clock
+
+    @property
+    def state(self) -> Any:
+        return self._get().state
+
+    @property
+    def swarm(self) -> Any:
+        return self._get().swarm
+
+    @property
+    def request(self) -> Any:
+        return self._get().request
+
+    @property
+    def source(self) -> Any:
+        return self._get().source
+
+    @property
+    def news(self) -> Any:
+        return self._get().news
+
+    @property
+    def gate(self) -> Any:
+        return self._get().gate
+
+
+@pytest.fixture(name="harness")
+def harness(engine: Engine, request: pytest.FixtureRequest) -> _HarnessBuiltInTest:
+    """AX-15: defer the research harness build to the test body."""
+    return _HarnessBuiltInTest(engine, request)
 
 
 @pytest.mark.parametrize(
