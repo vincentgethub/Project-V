@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import (
     Decimal,
@@ -15,7 +16,8 @@ from decimal import (
     Underflow,
     localcontext,
 )
-from typing import Any, cast
+from functools import partial
+from typing import Any, TypeVar, cast
 from uuid import UUID
 
 import pytest
@@ -49,8 +51,11 @@ from backend.domain.models import (
     Severity,
     Side,
     TradeProposal,
+    Verdict,
 )
 from backend.risk.risk_cro import SIZING_RULES, ChiefRiskOfficer
+
+_T = TypeVar("_T")
 
 
 @pytest.fixture(autouse=True)
@@ -78,19 +83,27 @@ def test_CRO_13_confirmed_event_audit_keeps_inclusive_session_boundaries(
     clock: FrozenClock, risk_calendar: MarketCalendar, day: int, expected: bool
 ) -> None:
     clock = FrozenClock(datetime(2026, 10, 2, 16, tzinfo=UTC))
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", earnings_blackout_sessions=2),
-        _registry(),
-        risk_calendar,
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", earnings_blackout_sessions=2),
+            _registry(),
+            risk_calendar,
+        ),
     )
     event = date(2026, 10, day)
-    verdict = cro.evaluate(
-        _proposal(clock),
-        _snapshot(clock),
-        _market(clock, next_earnings_date=event),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock, next_earnings_date=event),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     row = verdict.results[12]
     assert (row.rule_id, row.passed, row.severity, row.observed, row.limit, row.message) == (
@@ -126,10 +139,14 @@ def test_CRO_13_estimated_window_retains_exact_warning_and_never_claims_known_cl
     from backend.domain.models import EarningsInfo, EarningsStatus
 
     clock = FrozenClock(datetime(2026, 10, 2, 16, tzinfo=UTC))
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", earnings_blackout_sessions=blackout),
-        _registry(),
-        risk_calendar,
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", earnings_blackout_sessions=blackout),
+            _registry(),
+            risk_calendar,
+        ),
     )
     evidence = EarningsInfo(
         status=EarningsStatus.ESTIMATED,
@@ -137,13 +154,17 @@ def test_CRO_13_estimated_window_retains_exact_warning_and_never_claims_known_cl
         window_start=date(2026, 10, start),
         window_end=date(2026, 10, end),
     )
-    verdict = cro.evaluate(
-        _proposal(clock),
-        _snapshot(clock),
-        _market(clock, earnings=evidence),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock, earnings=evidence),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     row = verdict.results[12]
     message = (
@@ -166,14 +187,21 @@ def test_CRO_audit_contains_the_hand_calculated_one_share_paper_example(
     clock: FrozenClock, risk_calendar: MarketCalendar
 ) -> None:
     """$10k equity, one $100 share, $95 stop: $5 risk + $0.20 slippage."""
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
-    verdict = cro.evaluate(
-        _proposal(clock),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert verdict.decision == Decision.APPROVED
     assert verdict.recommended_state == SystemState.RUNNING
@@ -281,19 +309,26 @@ def test_CRO_audit_contains_the_hand_calculated_one_share_paper_example(
 def test_CRO_invalid_entry_emits_fourteen_exact_fail_closed_audit_rows(
     clock: FrozenClock, risk_calendar: MarketCalendar, fault: str
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     proposal, snapshot, market = _proposal(clock), _snapshot(clock), _market(clock)
     if fault == "proposal_qty":
         proposal = proposal.model_copy(update={"qty": 0})
     if fault == "snapshot_equity":
         snapshot = snapshot.model_copy(update={"equity": "not-money"})
-    verdict = cro.evaluate(
-        proposal,
-        snapshot,
-        None if fault == "market_missing" else market,
-        SystemState.RUNNING,
-        clock.now(),
-        daily_loss_blocked=cast(Any, 1 if fault == "bad_daily_block" else False),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal,
+            snapshot,
+            None if fault == "market_missing" else market,
+            SystemState.RUNNING,
+            clock.now(),
+            daily_loss_blocked=cast(Any, 1 if fault == "bad_daily_block" else False),
+        ),
     )
     assert verdict.decision == Decision.VETOED and verdict.recommended_state == SystemState.HALTED
     assert verdict.snapshot_hash == "0" * 64
@@ -327,14 +362,20 @@ def test_CRO_bad_policy_is_an_exact_typed_configuration_refusal(
     settings = Settings(broker_account_type="CASH")
     if fault == "policy":
         settings = settings.model_copy(update={"max_open_positions": 0})
-    with pytest.raises(ConfigurationError) as caught:
+    caught_error: Exception | None = None
+    try:
         ChiefRiskOfficer(
             settings,
             cast(Any, None) if fault == "registry" else _registry(),
             cast(Any, None) if fault == "calendar" else risk_calendar,
         )
-    assert type(caught.value) is ConfigurationError
-    assert str(caught.value) == "CRO-01..13: cannot verify immutable risk policy"
+    except Exception as caught:
+        caught_error = caught
+    assert isinstance(caught_error, ConfigurationError), (
+        f"expected ConfigurationError, raised {type(caught_error).__name__}: {caught_error}"
+    )
+    assert type(caught_error) is ConfigurationError
+    assert str(caught_error) == "CRO-01..13: cannot verify immutable risk policy"
 
 
 @pytest.mark.parametrize(
@@ -349,7 +390,10 @@ def test_CRO_03_advisory_size_returns_with_bounded_risk_work(
     expected: int,
 ) -> None:
     """One advisory request cannot monopolize the broker's protective work loop."""
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     evaluate = cro.evaluate
     calls = 0
 
@@ -358,12 +402,21 @@ def test_CRO_03_advisory_size_returns_with_bounded_risk_work(
         calls += 1
         if calls > 64:
             raise AssertionError("Advisory sizing exhausted the protective-work budget")
-        return evaluate(*args, **kwargs)
+        return _returned_or_assert("evaluate", partial(evaluate, *args, **kwargs))
 
     monkeypatch.setattr(cro, "evaluate", bounded)
     snapshot = _snapshot(clock, cash=Decimal(cash))
     assert (
-        cro.max_allowed_qty(_proposal(clock, qty=requested), snapshot, _market(clock), clock.now())
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(
+                cro.max_allowed_qty,
+                _proposal(clock, qty=requested),
+                snapshot,
+                _market(clock),
+                clock.now(),
+            ),
+        )
         == expected
     )
     assert calls <= 64
@@ -455,6 +508,18 @@ def _position(qty: int, price: Decimal = Decimal("100")) -> Position:
     return Position(qty=qty, avg_cost=price, last_price=price)
 
 
+def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
+    """A CRO call that is expected to return must fail by assertion, not by raising."""
+    result: _T | None = None
+    error: Exception | None = None
+    try:
+        result = thunk()
+    except Exception as caught:
+        error = caught
+    assert error is None, f"{label} raised {type(error).__name__}: {error}"
+    return cast(_T, result)
+
+
 def _rule(
     cro: ChiefRiskOfficer,
     clock: FrozenClock,
@@ -464,14 +529,18 @@ def _rule(
     market: MarketContext | None = None,
     **kwargs: Any,
 ) -> RuleResult:
-    verdict = cro.evaluate(
-        proposal or _proposal(clock),
-        snapshot or _snapshot(clock),
-        market or _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
-        **kwargs,
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal or _proposal(clock),
+            snapshot or _snapshot(clock),
+            market or _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+            **kwargs,
+        ),
     )
     assert len(verdict.results) == 14
     matches = [result for result in verdict.results if result.rule_id == rule_id]
@@ -485,20 +554,42 @@ def test_CRO_01_to_12_R_03_approval_is_complete_exact_and_deterministic(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     proposal, snapshot, market = _proposal(clock), _snapshot(clock), _market(clock)
-    first = cro.evaluate(
-        proposal, snapshot, market, SystemState.RUNNING, clock.now(), deployable=_capital()
+    first = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal,
+            snapshot,
+            market,
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert first.decision == Decision.APPROVED
-    assert first == cro.evaluate(
-        proposal, snapshot, market, SystemState.RUNNING, clock.now(), deployable=_capital()
+    assert first == _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal,
+            snapshot,
+            market,
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert [rule.rule_id for rule in first.results] == [
         f"CRO-{number:02d}" for number in range(1, 15)
@@ -536,15 +627,28 @@ def test_CRO_01_R_09_state_gate_and_manual_escape(
     snapshot = _snapshot(
         clock, positions={"AAPL": _position(1)} if intent in {Intent.EXIT, Intent.REDUCE} else {}
     )
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
-    verdict = cro.evaluate(
-        proposal, snapshot, _market(clock), state, clock.now(), deployable=_capital()
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal,
+            snapshot,
+            _market(clock),
+            state,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert (verdict.decision == Decision.APPROVED) == allowed
     if not allowed:
@@ -555,12 +659,16 @@ def test_CRO_02_R_09_exit_ignores_missing_market_unknown_instrument_and_all_othe
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     proposal = _proposal(
         clock,
@@ -578,7 +686,10 @@ def test_CRO_02_R_09_exit_ignores_missing_market_unknown_instrument_and_all_othe
         high_water_mark=Decimal("100000"),
         day_start_equity=Decimal("100000"),
     )
-    verdict = cro.evaluate(proposal, snapshot, None, SystemState.RUNNING, clock.now())
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(cro.evaluate, proposal, snapshot, None, SystemState.RUNNING, clock.now()),
+    )
     assert verdict.decision == Decision.APPROVED
     assert len(verdict.results) == 2
 
@@ -586,20 +697,28 @@ def test_CRO_02_R_09_exit_ignores_missing_market_unknown_instrument_and_all_othe
 def test_CRO_02_R_02_entry_missing_market_vetoes(
     clock: FrozenClock, risk_calendar: MarketCalendar
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
-    verdict = cro.evaluate(
-        _proposal(clock),
-        _snapshot(clock),
-        None,
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            None,
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert verdict.decision == Decision.VETOED
     assert len(verdict.results) == 14
@@ -626,13 +745,27 @@ def test_CRO_02_R_01_held_share_boundary_and_pending_sell_reservations(
         clock, positions={"AAPL": _position(held)} if held else {}, open_orders=pending
     )
     proposal = _proposal(clock, side=Side.SELL, intent=Intent.REDUCE, stop_price=None, qty=qty)
-    verdict = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            _returned_or_assert(
+                "ChiefRiskOfficer",
+                partial(
+                    ChiefRiskOfficer,
+                    Settings(
+                        broker_account_type="CASH",
+                    ),
+                    _registry(),
+                    risk_calendar,
+                ),
+            ).evaluate,
+            proposal,
+            snapshot,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
         ),
-        _registry(),
-        risk_calendar,
-    ).evaluate(proposal, snapshot, _market(clock), SystemState.RUNNING, clock.now())
+    )
     assert verdict.results[1].passed == passed
 
 
@@ -656,20 +789,28 @@ def test_CRO_02_R_02_defensive_shape_veto_even_if_model_validation_bypassed(
     changes: dict[str, Any],
 ) -> None:
     proposal = _proposal(clock).model_copy(update=changes)
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
-    verdict = cro.evaluate(
-        proposal,
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal,
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert verdict.decision == Decision.VETOED
     assert not next(rule for rule in verdict.results if rule.rule_id == "CRO-02").passed
@@ -683,12 +824,16 @@ def test_CRO_02_R_01_instrument_safety(
 ) -> None:
     registry = InstrumentRegistry((_instrument("AAPL", **metadata),))
     assert not _rule(
-        ChiefRiskOfficer(
-            Settings(
-                broker_account_type="CASH",
+        _returned_or_assert(
+            "ChiefRiskOfficer",
+            partial(
+                ChiefRiskOfficer,
+                Settings(
+                    broker_account_type="CASH",
+                ),
+                registry,
+                risk_calendar,
             ),
-            registry,
-            risk_calendar,
         ),
         clock,
         "CRO-02",
@@ -699,12 +844,16 @@ def test_CRO_02_R_02_unknown_suspect_future_snapshot_nonpositive_equity(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     for proposal, snapshot, market in (
         (_proposal(clock, symbol="UNKNOWN"), _snapshot(clock), _market(clock)),
@@ -717,8 +866,17 @@ def test_CRO_02_R_02_unknown_suspect_future_snapshot_nonpositive_equity(
         (_proposal(clock), _snapshot(clock, equity=Decimal(0)), _market(clock)),
         (_proposal(clock), _snapshot(clock, equity=Decimal("-1")), _market(clock)),
     ):
-        verdict = cro.evaluate(
-            proposal, snapshot, market, SystemState.RUNNING, clock.now(), deployable=_capital()
+        verdict = _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate,
+                proposal,
+                snapshot,
+                market,
+                SystemState.RUNNING,
+                clock.now(),
+                deployable=_capital(),
+            ),
         )
         assert verdict.decision == Decision.VETOED
         assert not next(rule for rule in verdict.results if rule.rule_id == "CRO-02").passed
@@ -745,12 +903,16 @@ def test_CRO_03_single_stock_exact_boundary_and_one_share(
     )
     qty = int(equity * Decimal("0.10") / Decimal("100")) + extra
     result = _rule(
-        ChiefRiskOfficer(
-            Settings(
-                broker_account_type="CASH",
+        _returned_or_assert(
+            "ChiefRiskOfficer",
+            partial(
+                ChiefRiskOfficer,
+                Settings(
+                    broker_account_type="CASH",
+                ),
+                _registry(),
+                risk_calendar,
             ),
-            _registry(),
-            risk_calendar,
         ),
         clock,
         "CRO-03",
@@ -763,12 +925,16 @@ def test_CRO_03_single_stock_exact_boundary_and_one_share(
 def test_CRO_03_pending_buy_counts_and_ETF_cap(
     clock: FrozenClock, risk_calendar: MarketCalendar
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(_instrument("SPY", asset_class=AssetClass.BROAD_ETF)),
+            risk_calendar,
         ),
-        _registry(_instrument("SPY", asset_class=AssetClass.BROAD_ETF)),
-        risk_calendar,
     )
     assert _rule(cro, clock, "CRO-03", proposal=_proposal(clock, symbol="SPY", qty=40)).passed
     assert not _rule(cro, clock, "CRO-03", proposal=_proposal(clock, symbol="SPY", qty=41)).passed
@@ -798,12 +964,16 @@ def test_CRO_04_exact_risk_budget_and_one_cent_over(
         clock, equity=equity, cash=equity, high_water_mark=equity, day_start_equity=equity
     )
     qty = int(equity / Decimal("1000"))
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert _rule(
         cro,
@@ -822,12 +992,16 @@ def test_CRO_04_exact_risk_budget_and_one_cent_over(
 def test_CRO_04_ADD_includes_existing_last_to_new_stop(
     clock: FrozenClock, risk_calendar: MarketCalendar
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     snapshot = _snapshot(clock, positions={"AAPL": _position(20)})
     assert not _rule(
@@ -844,12 +1018,16 @@ def test_CRO_04_ADD_includes_existing_last_to_new_stop(
 def test_CRO_05_sector_cap_boundary(
     clock: FrozenClock, risk_calendar: MarketCalendar, existing: int, passed: bool
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert (
         _rule(
@@ -865,12 +1043,16 @@ def test_CRO_05_themes_unknown_sectors_and_ETF_lookthrough(
     themes = InstrumentRegistry(
         (_instrument("AAPL", themes=("AI_SEMIS",)), _instrument("MSFT", themes=("AI_SEMIS",)))
     )
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            themes,
+            risk_calendar,
         ),
-        themes,
-        risk_calendar,
     )
     assert _rule(
         cro, clock, "CRO-05", snapshot=_snapshot(clock, positions={"MSFT": _position(24)})
@@ -878,28 +1060,40 @@ def test_CRO_05_themes_unknown_sectors_and_ETF_lookthrough(
     assert not _rule(
         cro, clock, "CRO-05", snapshot=_snapshot(clock, positions={"MSFT": _position(25)})
     ).passed
-    unknown_theme = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    unknown_theme = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            InstrumentRegistry((_instrument("AAPL", themes=("UNLISTED",)),)),
+            risk_calendar,
         ),
-        InstrumentRegistry((_instrument("AAPL", themes=("UNLISTED",)),)),
-        risk_calendar,
     )
     assert not _rule(unknown_theme, clock, "CRO-05").passed
-    unknown_sector = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    unknown_sector = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            InstrumentRegistry((_instrument("AAPL", gics_sector="UNKNOWN"),)),
+            risk_calendar,
         ),
-        InstrumentRegistry((_instrument("AAPL", gics_sector="UNKNOWN"),)),
-        risk_calendar,
     )
     assert not _rule(unknown_sector, clock, "CRO-05").passed
-    financials = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    financials = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            InstrumentRegistry((_instrument("AAPL", gics_sector="Financials"),)),
+            risk_calendar,
         ),
-        InstrumentRegistry((_instrument("AAPL", gics_sector="Financials"),)),
-        risk_calendar,
     )
     assert _rule(financials, clock, "CRO-05").passed
     registry = _registry(
@@ -908,12 +1102,16 @@ def test_CRO_05_themes_unknown_sectors_and_ETF_lookthrough(
             "SPY": {"Information Technology": Decimal("0.5"), "Financials": Decimal("0.5")}
         },
     )
-    lookthrough = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    lookthrough = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            registry,
+            risk_calendar,
         ),
-        registry,
-        risk_calendar,
     )
     snapshot = _snapshot(clock, positions={"AAPL": _position(20)})
     assert _rule(
@@ -936,10 +1134,14 @@ def test_CRO_05_themes_unknown_sectors_and_ETF_lookthrough(
 def test_CRO_06_gross_boundary(
     clock: FrozenClock, risk_calendar: MarketCalendar, existing: int, passed: bool
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", max_gross_exposure=Decimal("0.50")),
-        _registry(),
-        risk_calendar,
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", max_gross_exposure=Decimal("0.50")),
+            _registry(),
+            risk_calendar,
+        ),
     )
     assert (
         _rule(
@@ -955,12 +1157,16 @@ def test_CRO_06_gross_boundary(
 def test_CRO_06_cash_buffer_pending_notional_boundary(
     clock: FrozenClock, risk_calendar: MarketCalendar, cash: Decimal, passed: bool
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     snapshot = _snapshot(
         clock,
@@ -973,8 +1179,14 @@ def test_CRO_06_cash_buffer_pending_notional_boundary(
 def test_CRO_06_position_count_boundary_and_zero_holdings(
     clock: FrozenClock, risk_calendar: MarketCalendar
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", max_open_positions=2), _registry(), risk_calendar
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", max_open_positions=2),
+            _registry(),
+            risk_calendar,
+        ),
     )
     assert _rule(
         cro,
@@ -1002,12 +1214,16 @@ def test_CRO_06_position_count_boundary_and_zero_holdings(
 def test_CRO_07_price_collar_exact_and_cent_boundary(
     clock: FrozenClock, risk_calendar: MarketCalendar, limit: Decimal, passed: bool
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert (
         _rule(cro, clock, "CRO-07", proposal=_proposal(clock, limit_price=limit)).passed == passed
@@ -1018,12 +1234,16 @@ def test_CRO_07_price_collar_exact_and_cent_boundary(
 def test_CRO_07_quote_age_boundary_and_future(
     clock: FrozenClock, risk_calendar: MarketCalendar, seconds: int, passed: bool
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert (
         _rule(
@@ -1042,12 +1262,16 @@ def test_CRO_07_quote_age_boundary_and_future(
 def test_CRO_07_minimum_price_boundary(
     clock: FrozenClock, risk_calendar: MarketCalendar, price: Decimal, passed: bool
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert (
         _rule(
@@ -1066,12 +1290,16 @@ def test_CRO_07_DAT_01_weekend_quote_uses_last_close(
 ) -> None:
     weekend = FrozenClock(datetime(2026, 10, 4, 15, 0, tzinfo=UTC))
     close = risk_calendar.session_close(date(2026, 10, 2))
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert _rule(cro, weekend, "CRO-07", market=_market(weekend, last_price_ts=close)).passed
     assert not _rule(
@@ -1091,12 +1319,16 @@ def test_CRO_07_DAT_01_weekend_quote_uses_last_close(
 def test_CRO_08_ADV_exact_boundary(
     clock: FrozenClock, risk_calendar: MarketCalendar, adv: Decimal, passed: bool
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert _rule(cro, clock, "CRO-08", market=_market(clock, adv20_usd=adv)).passed == passed
 
@@ -1113,12 +1345,16 @@ def test_CRO_08_ADV_exact_boundary(
 def test_CRO_09_drawdown_inclusive_tiers(
     clock: FrozenClock, risk_calendar: MarketCalendar, equity: Decimal, passed: bool
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert _rule(cro, clock, "CRO-09", snapshot=_snapshot(clock, equity=equity)).passed == passed
 
@@ -1130,12 +1366,16 @@ def test_CRO_09_drawdown_inclusive_tiers(
 def test_CRO_10_daily_loss_inclusive_boundary(
     clock: FrozenClock, risk_calendar: MarketCalendar, equity: Decimal, passed: bool
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert _rule(cro, clock, "CRO-10", snapshot=_snapshot(clock, equity=equity)).passed == passed
 
@@ -1144,42 +1384,61 @@ def test_CRO_10_explicit_session_block_survives_recovery_and_never_blocks_exit(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
-    entry = cro.evaluate(
-        _proposal(clock),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
-        daily_loss_blocked=True,
+    entry = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+            daily_loss_blocked=True,
+        ),
     )
     assert entry.decision == Decision.VETOED
     assert entry.recommended_state == SystemState.RUNNING
     assert not next(row for row in entry.results if row.rule_id == "CRO-10").passed
-    sold = cro.evaluate(
-        _proposal(clock, side=Side.SELL, intent=Intent.EXIT, stop_price=None),
-        _snapshot(clock, positions={"AAPL": _position(1)}),
-        None,
-        SystemState.RUNNING,
-        clock.now(),
-        daily_loss_blocked=True,
+    sold = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock, side=Side.SELL, intent=Intent.EXIT, stop_price=None),
+            _snapshot(clock, positions={"AAPL": _position(1)}),
+            None,
+            SystemState.RUNNING,
+            clock.now(),
+            daily_loss_blocked=True,
+        ),
     )
     assert sold.decision == Decision.APPROVED
-    batch = cro.evaluate_batch(
-        (_proposal(clock),),
-        _snapshot(clock),
-        {"AAPL": _market(clock)},
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
-        daily_loss_blocked=True,
+    batch = _returned_or_assert(
+        "evaluate_batch",
+        partial(
+            cro.evaluate_batch,
+            (_proposal(clock),),
+            _snapshot(clock),
+            {"AAPL": _market(clock)},
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+            daily_loss_blocked=True,
+        ),
+    )
+    assert all(isinstance(v, Verdict) for v in batch), (
+        f"batch returned non-verdict entries: {batch!r}"
     )
     assert batch[0].decision == Decision.VETOED
     assert batch[0].recommended_state == SystemState.RUNNING
@@ -1191,20 +1450,28 @@ def test_R_02_CRO_10_session_block_evidence_is_strict_boolean(
     risk_calendar: MarketCalendar,
     bad: Any,
 ) -> None:
-    result = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            _returned_or_assert(
+                "ChiefRiskOfficer",
+                partial(
+                    ChiefRiskOfficer,
+                    Settings(
+                        broker_account_type="CASH",
+                    ),
+                    _registry(),
+                    risk_calendar,
+                ),
+            ).evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+            daily_loss_blocked=bad,
         ),
-        _registry(),
-        risk_calendar,
-    ).evaluate(
-        _proposal(clock),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
-        daily_loss_blocked=bad,
     )
     assert result.decision == Decision.VETOED
     assert result.recommended_state == SystemState.HALTED
@@ -1213,12 +1480,16 @@ def test_R_02_CRO_10_session_block_evidence_is_strict_boolean(
 def test_CRO_09_CRO_10_first_baselines_zero_and_nonpositive_equity(
     clock: FrozenClock, risk_calendar: MarketCalendar
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     fresh = _snapshot(clock, high_water_mark=Decimal(0), day_start_equity=Decimal(0))
     assert not _rule(cro, clock, "CRO-09", snapshot=fresh).passed
@@ -1250,22 +1521,30 @@ def test_CRO_11_blackout_start_end_and_symbol_boundaries(
         reason="fixture",
     )
     registry = _registry(blackout_windows=(window,))
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
-        ),
-        registry,
-        risk_calendar,
-    )
-    assert _rule(cro, clock, "CRO-11").passed == passed
-    if offset == -1:
-        explicit = ChiefRiskOfficer(
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
             Settings(
                 broker_account_type="CASH",
             ),
-            _registry(),
+            registry,
             risk_calendar,
-            blackout_windows=(window,),
+        ),
+    )
+    assert _rule(cro, clock, "CRO-11").passed == passed
+    if offset == -1:
+        explicit = _returned_or_assert(
+            "ChiefRiskOfficer",
+            partial(
+                ChiefRiskOfficer,
+                Settings(
+                    broker_account_type="CASH",
+                ),
+                _registry(),
+                risk_calendar,
+                blackout_windows=(window,),
+            ),
         )
         assert not _rule(explicit, clock, "CRO-11").passed
 
@@ -1274,26 +1553,42 @@ def test_CRO_11_blackout_start_end_and_symbol_boundaries(
 def test_CRO_12_funding_all_statuses(
     clock: FrozenClock, risk_calendar: MarketCalendar, status: CapitalStatus
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
-    verdict = cro.evaluate(
-        _proposal(clock),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(status),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(status),
+        ),
     )
     assert next(rule for rule in verdict.results if rule.rule_id == "CRO-12").passed == (
         status == CapitalStatus.OK
     )
-    missing = cro.evaluate(
-        _proposal(clock), _snapshot(clock), _market(clock), SystemState.RUNNING, clock.now()
+    missing = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+        ),
     )
     assert not next(rule for rule in missing.results if rule.rule_id == "CRO-12").passed
 
@@ -1301,29 +1596,38 @@ def test_CRO_12_funding_all_statuses(
 def test_CRO_02_R_02_faults_produce_veto_or_typed_error(
     clock: FrozenClock, risk_calendar: MarketCalendar, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
 
     def broken_calendar(now: datetime) -> bool:
         raise RuntimeError("injected calendar fault")
 
     monkeypatch.setattr(risk_calendar, "is_open", broken_calendar)
-    verdict = cro.evaluate(
-        _proposal(clock),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert verdict.decision == Decision.VETOED
     assert len(verdict.results) == 14
-    with pytest.raises(DataIntegrityError):
+    raised_error: Exception | None = None
+    try:
         cro.evaluate(
             _proposal(clock).model_copy(update={"proposal_id": "bad"}),
             _snapshot(clock),
@@ -1331,7 +1635,13 @@ def test_CRO_02_R_02_faults_produce_veto_or_typed_error(
             SystemState.RUNNING,
             clock.now(),
         )
-    with pytest.raises(DataIntegrityError):
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(raised_error).__name__}: {raised_error}"
+    )
+    raised_error_2: Exception | None = None
+    try:
         cro.evaluate(
             _proposal(clock),
             _snapshot(clock),
@@ -1339,6 +1649,11 @@ def test_CRO_02_R_02_faults_produce_veto_or_typed_error(
             SystemState.RUNNING,
             clock.now().replace(tzinfo=None),
         )
+    except Exception as caught:
+        raised_error_2 = caught
+    assert isinstance(raised_error_2, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(raised_error_2).__name__}: {raised_error_2}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1347,34 +1662,49 @@ def test_CRO_02_R_02_faults_produce_veto_or_typed_error(
 def test_CRO_03_to_08_max_qty_is_largest_whole_share(
     clock: FrozenClock, risk_calendar: MarketCalendar, equity: Decimal
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     snapshot = _snapshot(
         clock, equity=equity, cash=equity, high_water_mark=equity, day_start_equity=equity
     )
     proposal = _proposal(clock, qty=10000, stop_price=Decimal("90.2"))
-    largest = cro.max_allowed_qty(proposal, snapshot, _market(clock), clock.now())
-    assert largest == int(equity * Decimal("0.10") / Decimal("100"))
-    yes = cro.evaluate(
-        proposal.model_copy(update={"qty": largest}),
-        snapshot,
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    largest = _returned_or_assert(
+        "max_allowed_qty",
+        partial(cro.max_allowed_qty, proposal, snapshot, _market(clock), clock.now()),
     )
-    no = cro.evaluate(
-        proposal.model_copy(update={"qty": largest + 1}),
-        snapshot,
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    assert largest == int(equity * Decimal("0.10") / Decimal("100"))
+    yes = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal.model_copy(update={"qty": largest}),
+            snapshot,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
+    )
+    no = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal.model_copy(update={"qty": largest + 1}),
+            snapshot,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert yes.decision == Decision.APPROVED
     assert no.decision == Decision.VETOED
@@ -1383,67 +1713,130 @@ def test_CRO_03_to_08_max_qty_is_largest_whole_share(
 def test_CRO_03_to_08_sizing_fail_closed_and_sell_zero(
     clock: FrozenClock, risk_calendar: MarketCalendar
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     exit_proposal = _proposal(clock, side=Side.SELL, intent=Intent.EXIT, stop_price=None)
-    assert cro.max_allowed_qty(exit_proposal, _snapshot(clock), _market(clock), clock.now()) == 0
     assert (
-        cro.max_allowed_qty(
-            _proposal(clock), _snapshot(clock, cash=Decimal(0)), _market(clock), clock.now()
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(
+                cro.max_allowed_qty, exit_proposal, _snapshot(clock), _market(clock), clock.now()
+            ),
         )
         == 0
     )
     assert (
-        cro.max_allowed_qty(
-            _proposal(clock, symbol="UNKNOWN"), _snapshot(clock), _market(clock), clock.now()
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(
+                cro.max_allowed_qty,
+                _proposal(clock),
+                _snapshot(clock, cash=Decimal(0)),
+                _market(clock),
+                clock.now(),
+            ),
         )
         == 0
     )
-    with pytest.raises(DataIntegrityError):
+    assert (
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(
+                cro.max_allowed_qty,
+                _proposal(clock, symbol="UNKNOWN"),
+                _snapshot(clock),
+                _market(clock),
+                clock.now(),
+            ),
+        )
+        == 0
+    )
+    raised_error: Exception | None = None
+    try:
         cro.max_allowed_qty(
             _proposal(clock).model_copy(update={"limit_price": Decimal(0)}),
             _snapshot(clock),
             _market(clock),
             clock.now(),
         )
-    with pytest.raises(DataIntegrityError):
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(raised_error).__name__}: {raised_error}"
+    )
+    raised_error_2: Exception | None = None
+    try:
         cro.max_allowed_qty(
             _proposal(clock), cast(PortfolioSnapshot, None), _market(clock), clock.now()
         )
+    except Exception as caught:
+        raised_error_2 = caught
+    assert isinstance(raised_error_2, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(raised_error_2).__name__}: {raised_error_2}"
+    )
 
 
 def test_CRO_03_CRO_06_batch_reserves_approved_buys_and_sells(
     clock: FrozenClock, risk_calendar: MarketCalendar
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     buy = _proposal(clock, qty=6, stop_price=Decimal("99"))
-    verdicts = cro.evaluate_batch(
-        (buy, buy),
-        _snapshot(clock),
-        {"AAPL": _market(clock)},
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdicts = _returned_or_assert(
+        "evaluate_batch",
+        partial(
+            cro.evaluate_batch,
+            (buy, buy),
+            _snapshot(clock),
+            {"AAPL": _market(clock)},
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
+    )
+    assert all(isinstance(v, Verdict) for v in verdicts), (
+        f"batch returned non-verdict entries: {verdicts!r}"
     )
     assert [verdict.decision for verdict in verdicts] == [Decision.APPROVED, Decision.VETOED]
     sell = _proposal(clock, side=Side.SELL, intent=Intent.EXIT, stop_price=None, qty=1)
     snapshot = _snapshot(clock, positions={"AAPL": _position(1)})
-    exits = cro.evaluate_batch(
-        (sell, sell), snapshot, {"AAPL": _market(clock)}, SystemState.RUNNING, clock.now()
+    exits = _returned_or_assert(
+        "evaluate_batch",
+        partial(
+            cro.evaluate_batch,
+            (sell, sell),
+            snapshot,
+            {"AAPL": _market(clock)},
+            SystemState.RUNNING,
+            clock.now(),
+        ),
     )
     assert [verdict.decision for verdict in exits] == [Decision.APPROVED, Decision.VETOED]
-    missing = cro.evaluate_batch((buy,), _snapshot(clock), {}, SystemState.RUNNING, clock.now())
+    missing = _returned_or_assert(
+        "evaluate_batch",
+        partial(cro.evaluate_batch, (buy,), _snapshot(clock), {}, SystemState.RUNNING, clock.now()),
+    )
+    assert all(isinstance(v, Verdict) for v in missing), (
+        f"batch returned non-verdict entries: {missing!r}"
+    )
     assert missing[0].decision == Decision.VETOED
 
 
@@ -1455,23 +1848,45 @@ def test_CRO_03_CRO_06_batch_reserves_approved_buys_and_sells(
 def test_CRO_03_CRO_04_R_03_property_no_overweight_or_overrisk(equity: int, qty: int) -> None:
     clock = FrozenClock(datetime(2026, 9, 29, 15, 0, tzinfo=UTC))
     calendar = MarketCalendar(start=date(2026, 9, 1), end=date(2026, 10, 31))
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            calendar,
         ),
-        _registry(),
-        calendar,
     )
     capital = Decimal(equity)
     snapshot = _snapshot(
         clock, equity=capital, cash=capital, high_water_mark=capital, day_start_equity=capital
     )
     proposal = _proposal(clock, qty=qty, stop_price=Decimal("90.2"))
-    verdict = cro.evaluate(
-        proposal, snapshot, _market(clock), SystemState.RUNNING, clock.now(), deployable=_capital()
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal,
+            snapshot,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
-    assert verdict == cro.evaluate(
-        proposal, snapshot, _market(clock), SystemState.RUNNING, clock.now(), deployable=_capital()
+    assert verdict == _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            proposal,
+            snapshot,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     if verdict.decision == Decision.APPROVED:
         assert qty * Decimal("100") <= capital * Decimal("0.10")
@@ -1484,19 +1899,28 @@ def test_CRO_03_CRO_04_R_03_property_no_overweight_or_overrisk(equity: int, qty:
 )
 def test_CRO_02_R_01_property_never_oversells(held: int, extra: int) -> None:
     clock = FrozenClock(datetime(2026, 9, 29, 15, 0, tzinfo=UTC))
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            MarketCalendar(start=date(2026, 9, 1), end=date(2026, 10, 31)),
         ),
-        _registry(),
-        MarketCalendar(start=date(2026, 9, 1), end=date(2026, 10, 31)),
     )
     proposal = _proposal(
         clock, side=Side.SELL, intent=Intent.REDUCE, qty=held + extra, stop_price=None
     )
     snapshot = _snapshot(clock, positions={"AAPL": _position(held)})
     assert (
-        cro.evaluate(proposal, snapshot, _market(clock), SystemState.RUNNING, clock.now()).decision
+        _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate, proposal, snapshot, _market(clock), SystemState.RUNNING, clock.now()
+            ),
+        ).decision
         == Decision.VETOED
     )
 
@@ -1508,21 +1932,29 @@ def test_CRO_02_R_01_property_never_oversells(held: int, extra: int) -> None:
 )
 def test_CRO_01_property_never_enters_nonrunning(qty: int, state: SystemState) -> None:
     clock = FrozenClock(datetime(2026, 9, 29, 15, 0, tzinfo=UTC))
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            MarketCalendar(start=date(2026, 9, 1), end=date(2026, 10, 31)),
         ),
-        _registry(),
-        MarketCalendar(start=date(2026, 9, 1), end=date(2026, 10, 31)),
     )
     assert (
-        cro.evaluate(
-            _proposal(clock, qty=qty),
-            _snapshot(clock),
-            _market(clock),
-            state,
-            clock.now(),
-            deployable=_capital(),
+        _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate,
+                _proposal(clock, qty=qty),
+                _snapshot(clock),
+                _market(clock),
+                state,
+                clock.now(),
+                deployable=_capital(),
+            ),
         ).decision
         == Decision.VETOED
     )
@@ -1535,7 +1967,8 @@ def test_CRO_02_R_02_constructor_requires_verified_dependencies(
 ) -> None:
     registry = cast(InstrumentRegistry, None) if invalid_dependency == "registry" else _registry()
     calendar = cast(MarketCalendar, None) if invalid_dependency == "calendar" else risk_calendar
-    with pytest.raises(ConfigurationError):
+    raised_error: Exception | None = None
+    try:
         ChiefRiskOfficer(
             Settings(
                 broker_account_type="CASH",
@@ -1543,13 +1976,20 @@ def test_CRO_02_R_02_constructor_requires_verified_dependencies(
             registry,
             calendar,
         )
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, ConfigurationError), (
+        f"expected ConfigurationError, raised {type(raised_error).__name__}: {raised_error}"
+    )
 
 
 def test_CRO_02_R_07_explicit_telegram_allowlist_preserved(
     risk_calendar: MarketCalendar,
 ) -> None:
     config = Settings(broker_account_type="CASH", telegram_allowed_user_ids=(123,))
-    cro = ChiefRiskOfficer(config, _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer", partial(ChiefRiskOfficer, config, _registry(), risk_calendar)
+    )
     assert cro.config.telegram_allowed_user_ids == (123,)
     assert cro.config.config_hash == config.config_hash
 
@@ -1558,12 +1998,16 @@ def test_CRO_04_R_02_protection_fault_never_becomes_zero_risk(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     forged = _proposal(clock).model_copy(update={"stop_price": None})
     with pytest.raises(DataIntegrityError):
@@ -1580,10 +2024,14 @@ def test_CRO_13_zero_sessions_blocks_same_day_and_unresolved_past(
     earnings: date,
     passed: bool,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", earnings_blackout_sessions=0),
-        _registry(),
-        risk_calendar,
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", earnings_blackout_sessions=0),
+            _registry(),
+            risk_calendar,
+        ),
     )
     rule = _rule(cro, clock, "CRO-13", market=_market(clock, next_earnings_date=earnings))
     assert rule.passed == passed
@@ -1595,10 +2043,14 @@ def test_CRO_13_uses_exchange_date_after_UTC_midnight(
 ) -> None:
     clock = FrozenClock(datetime(2026, 9, 30, 0, 30, tzinfo=UTC))
     close = risk_calendar.session_close(date(2026, 9, 29))
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", earnings_blackout_sessions=0),
-        _registry(),
-        risk_calendar,
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", earnings_blackout_sessions=0),
+            _registry(),
+            risk_calendar,
+        ),
     )
     rule = _rule(
         cro,
@@ -1625,16 +2077,23 @@ def test_CRO_09_CRO_10_recommendations_are_pure_and_do_not_trap_exits(
     equity: Decimal,
     expected: SystemState,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     snapshot = _snapshot(clock, equity=equity, positions={"AAPL": _position(1)})
     exit_proposal = _proposal(clock, side=Side.SELL, intent=Intent.EXIT, stop_price=None)
-    verdict = cro.evaluate(exit_proposal, snapshot, None, SystemState.RUNNING, clock.now())
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(cro.evaluate, exit_proposal, snapshot, None, SystemState.RUNNING, clock.now()),
+    )
     assert verdict.decision == Decision.APPROVED
     assert verdict.recommended_state == expected
     assert [result.rule_id for result in verdict.results] == ["CRO-01", "CRO-02"]
@@ -1644,15 +2103,28 @@ def test_CRO_03_to_08_advisory_sizing_never_increases_requested_qty(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     assert (
-        cro.max_allowed_qty(_proposal(clock, qty=2), _snapshot(clock), _market(clock), clock.now())
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(
+                cro.max_allowed_qty,
+                _proposal(clock, qty=2),
+                _snapshot(clock),
+                _market(clock),
+                clock.now(),
+            ),
+        )
         == 2
     )
 
@@ -1665,37 +2137,58 @@ def test_CRO_03_CRO_06_batch_iteration_fault_is_typed(
         def __iter__(self) -> Any:
             raise RuntimeError("batch source unavailable")
 
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
-    with pytest.raises(DataIntegrityError):
+    raised_error: Exception | None = None
+    try:
         cro.evaluate_batch(BrokenBatch(), _snapshot(clock), {}, SystemState.RUNNING, clock.now())
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(raised_error).__name__}: {raised_error}"
+    )
 
 
 def test_CRO_01_R_02_batch_unverifiable_market_latches_local_halt(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     bad = _proposal(clock, symbol="MSFT")
     good = _proposal(clock)
-    verdicts = cro.evaluate_batch(
-        (bad, good),
-        _snapshot(clock),
-        {"AAPL": _market(clock)},
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdicts = _returned_or_assert(
+        "evaluate_batch",
+        partial(
+            cro.evaluate_batch,
+            (bad, good),
+            _snapshot(clock),
+            {"AAPL": _market(clock)},
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
+    )
+    assert all(isinstance(v, Verdict) for v in verdicts), (
+        f"batch returned non-verdict entries: {verdicts!r}"
     )
     assert verdicts[0].recommended_state == SystemState.HALTED
     assert verdicts[1].decision == Decision.VETOED
@@ -1706,22 +2199,33 @@ def test_CRO_04_batch_approved_but_unsubmitted_stop_risk_is_reserved(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(
+                broker_account_type="CASH",
+            ),
+            _registry(),
+            risk_calendar,
         ),
-        _registry(),
-        risk_calendar,
     )
     first = _proposal(clock, qty=4, stop_price=Decimal("80"))
     second = _proposal(clock, proposal_id=UUID(int=3), intent=Intent.ADD, stop_price=Decimal("80"))
-    verdicts = cro.evaluate_batch(
-        (first, second),
-        _snapshot(clock),
-        {"AAPL": _market(clock)},
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdicts = _returned_or_assert(
+        "evaluate_batch",
+        partial(
+            cro.evaluate_batch,
+            (first, second),
+            _snapshot(clock),
+            {"AAPL": _market(clock)},
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
+    )
+    assert all(isinstance(v, Verdict) for v in verdicts), (
+        f"batch returned non-verdict entries: {verdicts!r}"
     )
     assert verdicts[0].decision == Decision.APPROVED
     assert verdicts[1].decision == Decision.VETOED
@@ -1750,19 +2254,27 @@ def test_R_02_CRO_02_unknown_inventory_is_not_ignored_for_new_entries(
             )
         }
     )
-    verdict = ChiefRiskOfficer(
-        Settings(
-            broker_account_type="CASH",
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            _returned_or_assert(
+                "ChiefRiskOfficer",
+                partial(
+                    ChiefRiskOfficer,
+                    Settings(
+                        broker_account_type="CASH",
+                    ),
+                    _registry(),
+                    risk_calendar,
+                ),
+            ).evaluate,
+            _proposal(clock),
+            _snapshot(clock, **changes),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
         ),
-        _registry(),
-        risk_calendar,
-    ).evaluate(
-        _proposal(clock),
-        _snapshot(clock, **changes),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
     )
     assert verdict.decision == Decision.VETOED
     assert verdict.recommended_state == SystemState.HALTED
@@ -1771,7 +2283,10 @@ def test_R_02_CRO_02_unknown_inventory_is_not_ignored_for_new_entries(
 def test_CRO_02_registered_protective_inventory_keeps_other_entries_available(
     clock: FrozenClock, risk_calendar: MarketCalendar
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     snapshot = _snapshot(
         clock,
         positions={"MSFT": _position(1)},
@@ -1799,7 +2314,10 @@ def test_CRO_03_exact_whole_share_advisory_respects_cash_and_name_cap(
     stop: str,
     expected: int,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     book = _snapshot(
         clock,
         cash=Decimal(cash),
@@ -1808,18 +2326,29 @@ def test_CRO_03_exact_whole_share_advisory_respects_cash_and_name_cap(
         high_water_mark=Decimal(equity),
         day_start_equity=Decimal(equity),
     )
-    result = cro.max_allowed_qty(
-        _proposal(clock, qty=requested, stop_price=Decimal(stop)), book, _market(clock), clock.now()
+    result = _returned_or_assert(
+        "max_allowed_qty",
+        partial(
+            cro.max_allowed_qty,
+            _proposal(clock, qty=requested, stop_price=Decimal(stop)),
+            book,
+            _market(clock),
+            clock.now(),
+        ),
     )
     assert type(result) is int and result == expected
     if result:
-        verdict = cro.evaluate(
-            _proposal(clock, qty=result, stop_price=Decimal(stop)),
-            book,
-            _market(clock),
-            SystemState.RUNNING,
-            clock.now(),
-            deployable=_capital(),
+        verdict = _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate,
+                _proposal(clock, qty=result, stop_price=Decimal(stop)),
+                book,
+                _market(clock),
+                SystemState.RUNNING,
+                clock.now(),
+                deployable=_capital(),
+            ),
         )
         assert verdict.decision == Decision.APPROVED
 
@@ -1830,7 +2359,10 @@ def test_CRO_03_unverifiable_advisory_has_exact_typed_refusal(
     risk_calendar: MarketCalendar,
     fault: str,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order = _proposal(clock)
     book = _snapshot(clock)
     quote = _market(clock)
@@ -1845,10 +2377,16 @@ def test_CRO_03_unverifiable_advisory_has_exact_typed_refusal(
         instant = instant.replace(tzinfo=None)
     else:
         order = order.model_copy(update={"limit_price": Decimal(0)})
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         cro.max_allowed_qty(order, book, quote, instant)
-    assert type(refused.value) is DataIntegrityError
-    assert str(refused.value) == "CRO-03..08: deterministic sizing failed closed"
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError
+    assert str(refused_error) == "CRO-03..08: deterministic sizing failed closed"
 
 
 @pytest.mark.parametrize(
@@ -1865,7 +2403,10 @@ def test_CRO_04_add_reserves_existing_and_pending_shares_at_the_worse_stop(
     expected: Decimal,
     passed: bool,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order = _proposal(clock, intent=Intent.ADD)
     book = _snapshot(
         clock,
@@ -1882,8 +2423,17 @@ def test_CRO_04_add_reserves_existing_and_pending_shares_at_the_worse_stop(
     )
     row = next(
         r
-        for r in cro.evaluate(
-            order, book, _market(clock), SystemState.RUNNING, clock.now(), deployable=_capital()
+        for r in _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate,
+                order,
+                book,
+                _market(clock),
+                SystemState.RUNNING,
+                clock.now(),
+                deployable=_capital(),
+            ),
         ).results
         if r.rule_id == "CRO-04"
     )
@@ -1896,7 +2446,10 @@ def test_CRO_04_unverified_buy_stop_has_exact_audit_error(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     malformed = _proposal(clock).model_copy(update={"stop_price": None})
     with pytest.raises(DataIntegrityError) as refused:
         cro._risk(malformed, _snapshot(clock))
@@ -1909,16 +2462,22 @@ def test_CRO_02_missing_policy_dependencies_preserve_the_exact_fault_chain(
     risk_calendar: MarketCalendar,
     missing: str,
 ) -> None:
-    with pytest.raises(ConfigurationError) as refused:
+    refused_error: Exception | None = None
+    try:
         ChiefRiskOfficer(
             Settings(broker_account_type="CASH"),
             cast(InstrumentRegistry, None) if missing == "registry" else _registry(),
             cast(MarketCalendar, None) if missing == "calendar" else risk_calendar,
         )
-    assert type(refused.value) is ConfigurationError
-    assert str(refused.value) == "CRO-01..13: cannot verify immutable risk policy"
-    assert type(refused.value.__cause__) is DataIntegrityError
-    assert str(refused.value.__cause__) == "CRO-02: registry and bounded calendar are required"
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, ConfigurationError), (
+        f"expected ConfigurationError, raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is ConfigurationError
+    assert str(refused_error) == "CRO-01..13: cannot verify immutable risk policy"
+    assert type(refused_error.__cause__) is DataIntegrityError
+    assert str(refused_error.__cause__) == "CRO-02: registry and bounded calendar are required"
 
 
 def test_CRO_01_explicit_empty_operator_allowlist_is_not_reinterpreted_as_default(
@@ -1927,10 +2486,16 @@ def test_CRO_01_explicit_empty_operator_allowlist_is_not_reinterpreted_as_defaul
     invalid = Settings(broker_account_type="CASH").model_copy(
         update={"telegram_allowed_user_ids": ()}
     )
-    with pytest.raises(ConfigurationError) as refused:
+    refused_error: Exception | None = None
+    try:
         ChiefRiskOfficer(invalid, _registry(), risk_calendar)
-    assert type(refused.value) is ConfigurationError
-    assert str(refused.value) == "CRO-01..13: cannot verify immutable risk policy"
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, ConfigurationError), (
+        f"expected ConfigurationError, raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is ConfigurationError
+    assert str(refused_error) == "CRO-01..13: cannot verify immutable risk policy"
 
 
 @pytest.mark.parametrize(
@@ -1963,11 +2528,15 @@ def test_CRO_13_estimated_weekend_window_uses_exchange_dates_and_inclusive_end(
         window_start=date(2026, 10, start),
         window_end=date(2026, 10, end),
     )
-    row = earnings_rule(
-        _market(fixed, earnings=evidence),
-        instant,
-        Settings(broker_account_type="CASH", earnings_blackout_sessions=blackout),
-        risk_calendar,
+    row = _returned_or_assert(
+        "earnings_rule",
+        partial(
+            earnings_rule,
+            _market(fixed, earnings=evidence),
+            instant,
+            Settings(broker_account_type="CASH", earnings_blackout_sessions=blackout),
+            risk_calendar,
+        ),
     )
     assert row.rule_id == "CRO-13" and not row.passed and row.severity == Severity.WARN
     assert row.observed == f"estimated 2026-10-{start:02d}..2026-10-{end:02d}"
@@ -2002,11 +2571,15 @@ def test_CRO_13_confirmed_evidence_without_legacy_date_retains_weekend_blackout(
     evidence = EarningsInfo(
         status=EarningsStatus.KNOWN, date=event, source="offline confirmed filing"
     )
-    row = earnings_rule(
-        _market(FrozenClock(today), earnings=evidence),
-        today,
-        Settings(broker_account_type="CASH", earnings_blackout_sessions=blackout),
-        risk_calendar,
+    row = _returned_or_assert(
+        "earnings_rule",
+        partial(
+            earnings_rule,
+            _market(FrozenClock(today), earnings=evidence),
+            today,
+            Settings(broker_account_type="CASH", earnings_blackout_sessions=blackout),
+            risk_calendar,
+        ),
     )
     assert (row.rule_id, row.passed, row.severity, row.observed, row.limit, row.message) == (
         "CRO-13",
@@ -2033,7 +2606,9 @@ def test_CRO_09_and_10_keep_the_exact_recurring_fraction_in_the_audit(
             Decimal("0.10" + "0" * 80) if extended_policy else Decimal("0.10")
         ),
     )
-    cro = ChiefRiskOfficer(config, _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer", partial(ChiefRiskOfficer, config, _registry(), risk_calendar)
+    )
     book = _snapshot(
         clock,
         equity=Decimal(20000),
@@ -2042,13 +2617,17 @@ def test_CRO_09_and_10_keep_the_exact_recurring_fraction_in_the_audit(
         high_water_mark=Decimal(30000),
         day_start_equity=Decimal(30000),
     )
-    verdict = cro.evaluate(
-        _proposal(clock),
-        book,
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            book,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     rows = {row.rule_id: row for row in verdict.results}
     assert rows["CRO-09"].observed == "0." + "3" * decimal_places
@@ -2072,7 +2651,10 @@ def test_CRO_09_and_10_small_or_missing_baselines_retain_exact_audit(
     field: str,
     value: Decimal,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     baselines = {"high_water_mark": Decimal(1), "day_start_equity": Decimal(1), field: value}
     book = _snapshot(
         clock,
@@ -2081,13 +2663,17 @@ def test_CRO_09_and_10_small_or_missing_baselines_retain_exact_audit(
         settled_cash=Decimal("0.25"),
         **baselines,
     )
-    verdict = cro.evaluate(
-        _proposal(clock),
-        book,
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            book,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     rule = "CRO-09" if field == "high_water_mark" else "CRO-10"
     row = next(row for row in verdict.results if row.rule_id == rule)
@@ -2101,18 +2687,25 @@ def test_CRO_09_and_10_accept_a_positive_half_dollar_baseline_without_loss(
     risk_calendar: MarketCalendar,
     field: str,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     values = {"high_water_mark": Decimal("0.5"), "day_start_equity": Decimal("0.5")}
     book = _snapshot(
         clock, equity=Decimal("0.5"), cash=Decimal("0.5"), settled_cash=Decimal("0.5"), **values
     )
-    verdict = cro.evaluate(
-        _proposal(clock),
-        book,
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            book,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     row = next(
         row
@@ -2139,8 +2732,14 @@ def test_CRO_02_exact_exit_expiry_freshness_and_held_quantity_audit(
     held: bool,
     passed: bool,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", stale_quote_seconds=30), _registry(), risk_calendar
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", stale_quote_seconds=30),
+            _registry(),
+            risk_calendar,
+        ),
     )
     order = _proposal(
         clock,
@@ -2155,7 +2754,9 @@ def test_CRO_02_exact_exit_expiry_freshness_and_held_quantity_audit(
         as_of=clock.now() - timedelta(seconds=age),
         positions={"AAPL": _position(1)} if held else {},
     )
-    result = cro.evaluate(order, book, None, SystemState.RUNNING, clock.now())
+    result = _returned_or_assert(
+        "evaluate", partial(cro.evaluate, order, book, None, SystemState.RUNNING, clock.now())
+    )
     row = result.results[1]
     assert (row.rule_id, row.passed, row.severity, row.observed, row.limit, row.message) == (
         "CRO-02",
@@ -2177,7 +2778,10 @@ def test_CRO_02_and_04_only_same_name_buys_reserve_entry_protection(
     risk_calendar: MarketCalendar,
     inventory: str,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     positions = (
         {"AAPL": _position(1)}
         if inventory in {"one_share", "same_sell"}
@@ -2203,8 +2807,17 @@ def test_CRO_02_and_04_only_same_name_buys_reserve_entry_protection(
         if inventory in {"one_share", "same_sell", "pending_one"}
         else Intent.ENTRY,
     )
-    result = cro.evaluate(
-        order, book, _market(clock), SystemState.RUNNING, clock.now(), deployable=_capital()
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            order,
+            book,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     rows = {row.rule_id: row for row in result.results}
     assert rows["CRO-02"].passed
@@ -2232,14 +2845,20 @@ def test_CRO_05_configured_sector_and_unconfigured_theme_caps_veto_without_fault
         if constraint == "sector"
         else Settings(broker_account_type="CASH")
     )
-    cro = ChiefRiskOfficer(config, registry, risk_calendar)
-    result = cro.evaluate(
-        _proposal(clock, symbol="AAPL" if constraint == "sector" else "NVDA"),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer", partial(ChiefRiskOfficer, config, registry, risk_calendar)
+    )
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock, symbol="AAPL" if constraint == "sector" else "NVDA"),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     row = next(row for row in result.results if row.rule_id == "CRO-05")
     assert not row.passed and row.severity == Severity.BLOCK
@@ -2254,18 +2873,28 @@ def test_CRO_01_batch_manual_exit_does_not_reset_a_latched_halt_for_the_next_ent
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     exit_order = _proposal(
         clock, side=Side.SELL, intent=Intent.EXIT, stop_price=None, source=ProposalSource.MANUAL
     )
     entry = _proposal(clock, proposal_id=UUID(int=17), symbol="MSFT")
-    results = cro.evaluate_batch(
-        (exit_order, entry),
-        _snapshot(clock, positions={"AAPL": _position(1)}),
-        {"MSFT": _market(clock)},
-        SystemState.HALTED,
-        clock.now(),
-        deployable=_capital(),
+    results = _returned_or_assert(
+        "evaluate_batch",
+        partial(
+            cro.evaluate_batch,
+            (exit_order, entry),
+            _snapshot(clock, positions={"AAPL": _position(1)}),
+            {"MSFT": _market(clock)},
+            SystemState.HALTED,
+            clock.now(),
+            deployable=_capital(),
+        ),
+    )
+    assert all(isinstance(v, Verdict) for v in results), (
+        f"batch returned non-verdict entries: {results!r}"
     )
     assert results[0].decision == Decision.APPROVED
     assert results[1].decision == Decision.VETOED and len(results[1].results) == 1
@@ -2280,13 +2909,22 @@ def test_CRO_03_batch_unavailable_proposal_stream_has_exact_typed_refusal(
         def __iter__(self) -> Any:
             raise RuntimeError("offline proposal stream unavailable")
 
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
-    with pytest.raises(DataIntegrityError) as refused:
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
+    refused_error: Exception | None = None
+    try:
         cro.evaluate_batch(Unavailable(), _snapshot(clock), {}, SystemState.RUNNING, clock.now())
-    assert type(refused.value) is DataIntegrityError
-    assert str(refused.value) == "CRO-03/CRO-06: batch inputs cannot be verified"
-    assert type(refused.value.__cause__) is RuntimeError
-    assert str(refused.value.__cause__) == "offline proposal stream unavailable"
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError
+    assert str(refused_error) == "CRO-03/CRO-06: batch inputs cannot be verified"
+    assert type(refused_error.__cause__) is RuntimeError
+    assert str(refused_error.__cause__) == "offline proposal stream unavailable"
 
 
 @pytest.mark.parametrize("identity", [None, "unverifiable-id", 7])
@@ -2295,9 +2933,13 @@ def test_CRO_02_unbound_proposal_cannot_create_a_verdict_and_keeps_exact_fault_c
     risk_calendar: MarketCalendar,
     identity: object,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     damaged = _proposal(clock).model_copy(update={"proposal_id": identity})
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         cro.evaluate(
             damaged,
             _snapshot(clock),
@@ -2306,17 +2948,25 @@ def test_CRO_02_unbound_proposal_cannot_create_a_verdict_and_keeps_exact_fault_c
             clock.now(),
             deployable=_capital(),
         )
-    assert type(refused.value) is DataIntegrityError
-    assert str(refused.value) == "CRO-02: cannot construct an auditable veto"
-    assert type(refused.value.__cause__) is DataIntegrityError
-    assert str(refused.value.__cause__) == "CRO-02: invalid proposal identity"
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError
+    assert str(refused_error) == "CRO-02: cannot construct an auditable veto"
+    assert type(refused_error.__cause__) is DataIntegrityError
+    assert str(refused_error.__cause__) == "CRO-02: invalid proposal identity"
 
 
 def test_CRO_02_positive_fractional_equity_keeps_valid_shape_even_when_size_is_vetoed(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     book = _snapshot(
         clock,
         equity=Decimal("0.5"),
@@ -2325,13 +2975,17 @@ def test_CRO_02_positive_fractional_equity_keeps_valid_shape_even_when_size_is_v
         high_water_mark=Decimal("0.5"),
         day_start_equity=Decimal("0.5"),
     )
-    result = cro.evaluate(
-        _proposal(clock),
-        book,
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            book,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     shape = result.results[1]
     assert shape.rule_id == "CRO-02" and shape.passed
@@ -2343,7 +2997,10 @@ def test_CRO_03_two_pending_buys_in_one_name_reserve_both_notionals(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     book = _snapshot(
         clock,
         open_orders=(
@@ -2363,13 +3020,17 @@ def test_CRO_03_two_pending_buys_in_one_name_reserve_both_notionals(
             ),
         ),
     )
-    result = cro.evaluate(
-        _proposal(clock, intent=Intent.ADD),
-        book,
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock, intent=Intent.ADD),
+            book,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     row = next(row for row in result.results if row.rule_id == "CRO-03")
     assert (
@@ -2393,11 +3054,15 @@ def test_CRO_13_estimate_ending_yesterday_is_clear_at_exchange_midnight(
         window_start=date(2026, 10, 2),
         window_end=date(2026, 10, 3),
     )
-    row = earnings_rule(
-        _market(FrozenClock(instant), earnings=evidence),
-        instant,
-        Settings(broker_account_type="CASH", earnings_blackout_sessions=0),
-        risk_calendar,
+    row = _returned_or_assert(
+        "earnings_rule",
+        partial(
+            earnings_rule,
+            _market(FrozenClock(instant), earnings=evidence),
+            instant,
+            Settings(broker_account_type="CASH", earnings_blackout_sessions=0),
+            risk_calendar,
+        ),
     )
     assert row.message == "earnings window is estimated; next confirmed date remains unavailable"
     assert row.observed == "estimated 2026-10-02..2026-10-03" and row.severity == Severity.WARN
@@ -2407,18 +3072,26 @@ def test_CRO_14_two_shares_at_the_exact_portfolio_stop_risk_cap_are_allowed(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", portfolio_max_open_risk=Decimal("0.001")),
-        _registry(),
-        risk_calendar,
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", portfolio_max_open_risk=Decimal("0.001")),
+            _registry(),
+            risk_calendar,
+        ),
     )
-    result = cro.evaluate(
-        _proposal(clock, qty=2),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock, qty=2),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     row = next(row for row in result.results if row.rule_id == "CRO-14")
     assert row.passed and row.severity == Severity.BLOCK
@@ -2432,7 +3105,10 @@ def test_CRO_14_independent_guard_refuses_missing_protection_after_a_faulty_risk
     risk_calendar: MarketCalendar,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     earlier = cro._risk(_proposal(clock), _snapshot(clock))
     monkeypatch.setattr(cro, "_risk", lambda *args: earlier)
     unprotected = _proposal(clock).model_copy(update={"stop_price": None})
@@ -2446,7 +3122,10 @@ def test_CRO_09_oversized_proposal_keeps_full_exact_loss_audit_while_refusing_si
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     book = _snapshot(
         clock,
         equity=Decimal(20000),
@@ -2455,13 +3134,17 @@ def test_CRO_09_oversized_proposal_keeps_full_exact_loss_audit_while_refusing_si
         high_water_mark=Decimal(30000),
         day_start_equity=Decimal(30000),
     )
-    result = cro.evaluate(
-        _proposal(clock, qty=10**50 + 1),
-        book,
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock, qty=10**50 + 1),
+            book,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     rows = {row.rule_id: row for row in result.results}
     assert rows["CRO-09"].observed == "0." + "3" * 91
@@ -2474,11 +3157,15 @@ def test_CRO_13_today_earnings_block_at_first_verified_session_without_prior_his
 
     calendar = MarketCalendar(start=date(2026, 10, 2), end=date(2026, 10, 8))
     instant = datetime(2026, 10, 2, 16, tzinfo=UTC)
-    row = earnings_rule(
-        _market(FrozenClock(instant), next_earnings_date=date(2026, 10, 2)),
-        instant,
-        Settings(broker_account_type="CASH", earnings_blackout_sessions=2),
-        calendar,
+    row = _returned_or_assert(
+        "earnings_rule",
+        partial(
+            earnings_rule,
+            _market(FrozenClock(instant), next_earnings_date=date(2026, 10, 2)),
+            instant,
+            Settings(broker_account_type="CASH", earnings_blackout_sessions=2),
+            calendar,
+        ),
     )
     assert not row.passed and row.severity == Severity.BLOCK and row.observed == "2026-10-02"
     assert row.message == "known earnings within inclusive blackout or unresolved past date blocks"
@@ -2497,19 +3184,25 @@ def test_CRO_14_nonpaper_observation_cannot_expand_the_locked_manual_risk_ceilin
         portfolio_max_open_risk=Decimal("0.04"),
         live_max_open_risk=Decimal("0.01"),
     )
-    cro = ChiefRiskOfficer(policy, _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer", partial(ChiefRiskOfficer, policy, _registry(), risk_calendar)
+    )
     # A fault-injected non-paper observation must tighten this pure risk rule.
     # The host execution mode and live unlock remain disabled; no broker exists.
     observed = policy.model_copy(update={"paper_trading": False})
     assert observed.execution_mode == "MANUAL" and not observed.live_trading_enabled
     monkeypatch.setattr(cro, "config", observed)
-    result = cro.evaluate(
-        _proposal(clock, qty=quantity),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock, qty=quantity),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     row = next(row for row in result.results if row.rule_id == "CRO-14")
     assert row.passed is passed and row.severity == Severity.BLOCK
@@ -2525,7 +3218,10 @@ def test_CRO_03_unaffordable_high_price_yields_zero_under_bounded_decimal_expone
 ) -> None:
     from decimal import localcontext
 
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order = _proposal(
         clock, qty=1, limit_price=Decimal("1000000000"), stop_price=Decimal("900000000")
     )
@@ -2540,7 +3236,9 @@ def test_CRO_03_unaffordable_high_price_yields_zero_under_bounded_decimal_expone
     quote = _market(clock, last_price=Decimal("1000000000"), adv20_usd=Decimal("1000000000"))
     with localcontext() as context:
         context.Emax = 15
-        result = cro.max_allowed_qty(order, book, quote, clock.now())
+        result = _returned_or_assert(
+            "max_allowed_qty", partial(cro.max_allowed_qty, order, book, quote, clock.now())
+        )
     assert type(result) is int and result == 0
 
 
@@ -2553,7 +3251,10 @@ def test_CRO_03_strict_rounding_trap_has_an_exact_deterministic_sizing_refusal(
     """An actual arithmetic fault, rather than a caller trap, refuses all sizing."""
     from decimal import Rounded, localcontext
 
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     book = _snapshot(clock, cash=Decimal("1000." + "0" * 81), settled_cash=Decimal(1000))
     probes: list[int] = []
     risk = cro._risk
@@ -2567,7 +3268,15 @@ def test_CRO_03_strict_rounding_trap_has_an_exact_deterministic_sizing_refusal(
     monkeypatch.setattr(cro, "_risk", fault)
     with localcontext() as context:
         context.traps[Rounded] = True
-        assert cro.max_allowed_qty(_proposal(clock, qty=8), book, _market(clock), clock.now()) == 0
+        assert (
+            _returned_or_assert(
+                "max_allowed_qty",
+                partial(
+                    cro.max_allowed_qty, _proposal(clock, qty=8), book, _market(clock), clock.now()
+                ),
+            )
+            == 0
+        )
         assert context.traps[Rounded] is True
     assert probes == [4]
     assert "risk_sizing_fault reason=Rounded" in caplog.text
@@ -2577,9 +3286,20 @@ def test_CRO_12_missing_funding_reading_has_an_exact_blocking_audit(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
-    result = cro.evaluate(
-        _proposal(clock), _snapshot(clock), _market(clock), SystemState.RUNNING, clock.now()
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+        ),
     )
     row = next(row for row in result.results if row.rule_id == "CRO-12")
     assert (row.passed, row.severity, row.observed, row.limit, row.message) == (
@@ -2604,7 +3324,10 @@ def test_CRO_03_largest_money_domain_fits_the_existing_advisory_work_bound(
     stop: Decimal,
     expected: int,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     book = _snapshot(
         clock,
         cash=Decimal("9000000000000"),
@@ -2613,11 +3336,15 @@ def test_CRO_03_largest_money_domain_fits_the_existing_advisory_work_bound(
         high_water_mark=Decimal("9000000000000"),
         day_start_equity=Decimal("9000000000000"),
     )
-    result = cro.max_allowed_qty(
-        _proposal(clock, qty=10**50 + 1, limit_price=price, stop_price=stop),
-        book,
-        _market(clock, last_price=price, adv20_usd=Decimal("9000000000000")),
-        clock.now(),
+    result = _returned_or_assert(
+        "max_allowed_qty",
+        partial(
+            cro.max_allowed_qty,
+            _proposal(clock, qty=10**50 + 1, limit_price=price, stop_price=stop),
+            book,
+            _market(clock, last_price=price, adv20_usd=Decimal("9000000000000")),
+            clock.now(),
+        ),
     )
     assert type(result) is int and result == expected
 
@@ -2626,7 +3353,10 @@ def test_CRO_01_batch_financial_escalation_still_allows_a_manual_held_exit(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     first = _proposal(clock, symbol="MSFT")
     held_exit = _proposal(
         clock,
@@ -2637,13 +3367,20 @@ def test_CRO_01_batch_financial_escalation_still_allows_a_manual_held_exit(
         source=ProposalSource.MANUAL,
     )
     book = _snapshot(clock, equity=Decimal(9000), positions={"AAPL": _position(1)})
-    result = cro.evaluate_batch(
-        (first, held_exit),
-        book,
-        {"MSFT": _market(clock)},
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    result = _returned_or_assert(
+        "evaluate_batch",
+        partial(
+            cro.evaluate_batch,
+            (first, held_exit),
+            book,
+            {"MSFT": _market(clock)},
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
+    )
+    assert all(isinstance(v, Verdict) for v in result), (
+        f"batch returned non-verdict entries: {result!r}"
     )
     assert (
         result[0].decision == Decision.VETOED
@@ -2658,7 +3395,10 @@ def test_CRO_02_bad_exit_identity_data_does_not_discard_a_later_valid_held_exit(
     clock: FrozenClock,
     risk_calendar: MarketCalendar,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     first = _proposal(
         clock, side=Side.SELL, intent=Intent.EXIT, stop_price=None, source=ProposalSource.MANUAL
     ).model_copy(update={"symbol": []})
@@ -2670,13 +3410,20 @@ def test_CRO_02_bad_exit_identity_data_does_not_discard_a_later_valid_held_exit(
         stop_price=None,
         source=ProposalSource.MANUAL,
     )
-    result = cro.evaluate_batch(
-        (first, held_exit),
-        _snapshot(clock, positions={"AAPL": _position(1)}),
-        {},
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    result = _returned_or_assert(
+        "evaluate_batch",
+        partial(
+            cro.evaluate_batch,
+            (first, held_exit),
+            _snapshot(clock, positions={"AAPL": _position(1)}),
+            {},
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
+    )
+    assert all(isinstance(v, Verdict) for v in result), (
+        f"batch returned non-verdict entries: {result!r}"
     )
     assert (
         result[0].decision == Decision.VETOED and result[0].recommended_state == SystemState.HALTED
@@ -2708,17 +3455,24 @@ def test_CRO_09_10_invalid_financial_baselines_keep_exact_rule_audits_under_stri
         values["day_start_equity"] = long_baseline
     else:
         values.update(equity=Decimal(1), high_water_mark=Decimal("0E-10000"))
-    cro = ChiefRiskOfficer(Settings(**options), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(**options), _registry(), risk_calendar),
+    )
     book = _snapshot(clock, **values)
     with localcontext() as context:
         context.traps[Rounded] = True
-        result = cro.evaluate(
-            _proposal(clock),
-            book,
-            _market(clock),
-            SystemState.RUNNING,
-            clock.now(),
-            deployable=_capital(),
+        result = _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate,
+                _proposal(clock),
+                book,
+                _market(clock),
+                SystemState.RUNNING,
+                clock.now(),
+                deployable=_capital(),
+            ),
         )
     rows = {row.rule_id: row for row in result.results}
     assert rows["CRO-09"].observed == ("0" if case == "zero_high_water" else "1")
@@ -2734,18 +3488,35 @@ def test_CRO_03_advisory_keeps_an_already_approved_quantity_under_subnormal_trap
     """A failed smaller probe cannot invalidate this fully approved eight-share order."""
     from decimal import Subnormal, localcontext
 
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order = _proposal(clock, qty=8)
     book = _snapshot(clock)
     quote = _market(clock)
     with localcontext() as context:
         context.Emin = 0
         context.traps[Subnormal] = True
-        approved = cro.evaluate(
-            order, book, quote, SystemState.RUNNING, clock.now(), deployable=_capital()
+        approved = _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate,
+                order,
+                book,
+                quote,
+                SystemState.RUNNING,
+                clock.now(),
+                deployable=_capital(),
+            ),
         )
         assert approved.decision == Decision.APPROVED
-        assert cro.max_allowed_qty(order, book, quote, clock.now()) == 8
+        assert (
+            _returned_or_assert(
+                "max_allowed_qty", partial(cro.max_allowed_qty, order, book, quote, clock.now())
+            )
+            == 8
+        )
 
 
 @pytest.mark.parametrize("precision", [6, 28, 80])
@@ -2760,7 +3531,10 @@ def test_owned_context_preserves_eight_share_approval_and_caller_state(
     rounding: str,
     exponents: tuple[int, int],
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order, book, market = _proposal(clock, qty=8), _snapshot(clock), _market(clock)
     capital = _capital()
     with localcontext() as caller:
@@ -2770,11 +3544,25 @@ def test_owned_context_preserves_eight_share_approval_and_caller_state(
             caller.traps[signal] = True
         caller.clear_flags()
         before = (str(caller), dict(caller.flags), dict(caller.traps))
-        verdict = cro.evaluate(
-            order, book, market, SystemState.RUNNING, clock.now(), deployable=capital
+        verdict = _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate,
+                order,
+                book,
+                market,
+                SystemState.RUNNING,
+                clock.now(),
+                deployable=capital,
+            ),
         )
         assert verdict.decision == Decision.APPROVED
-        assert cro.max_allowed_qty(order, book, market, clock.now()) == 8
+        assert (
+            _returned_or_assert(
+                "max_allowed_qty", partial(cro.max_allowed_qty, order, book, market, clock.now())
+            )
+            == 8
+        )
         assert (str(caller), dict(caller.flags), dict(caller.traps)) == before
 
 
@@ -2787,12 +3575,18 @@ def test_owned_context_risk_budget_boundary_and_whole_shares(
     requested: int,
     expected: int,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order = _proposal(clock, qty=requested, stop_price=Decimal("90.20"))
     with localcontext() as caller:
         caller.Emin = 0
         caller.traps[Subnormal] = True
-        result = cro.max_allowed_qty(order, _snapshot(clock), _market(clock), clock.now())
+        result = _returned_or_assert(
+            "max_allowed_qty",
+            partial(cro.max_allowed_qty, order, _snapshot(clock), _market(clock), clock.now()),
+        )
     assert type(result) is int and result == expected
 
 
@@ -2804,7 +3598,10 @@ def test_owned_context_arithmetic_fault_never_searches_past_unverified_probe(
     caplog: pytest.LogCaptureFixture,
     signal: type[DecimalException],
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     probes: list[int] = []
     risk = cro._risk
 
@@ -2816,7 +3613,16 @@ def test_owned_context_arithmetic_fault_never_searches_past_unverified_probe(
 
     monkeypatch.setattr(cro, "_risk", fail)
     assert (
-        cro.max_allowed_qty(_proposal(clock, qty=8), _snapshot(clock), _market(clock), clock.now())
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(
+                cro.max_allowed_qty,
+                _proposal(clock, qty=8),
+                _snapshot(clock),
+                _market(clock),
+                clock.now(),
+            ),
+        )
         == 0
     )
     assert probes == [4]
@@ -2833,7 +3639,10 @@ def test_owned_context_unverifiable_evaluator_never_becomes_a_sizing_boundary(
 ) -> None:
     from backend.domain.models import Verdict
 
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order = _proposal(clock, qty=8)
     probes: list[int] = []
     evaluate = cro.evaluate
@@ -2841,7 +3650,7 @@ def test_owned_context_unverifiable_evaluator_never_becomes_a_sizing_boundary(
     def fault(candidate: TradeProposal, *args: Any, **kwargs: Any) -> Verdict:
         probes.append(candidate.qty)
         if candidate.qty != 4:
-            return evaluate(candidate, *args, **kwargs)
+            return _returned_or_assert("evaluate", partial(evaluate, candidate, *args, **kwargs))
         if kind == "raised":
             raise Overflow("Injected sizing fault")
         return Verdict(
@@ -2855,7 +3664,13 @@ def test_owned_context_unverifiable_evaluator_never_becomes_a_sizing_boundary(
         )
 
     monkeypatch.setattr(cro, "evaluate", fault)
-    assert cro.max_allowed_qty(order, _snapshot(clock), _market(clock), clock.now()) == 0
+    assert (
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(cro.max_allowed_qty, order, _snapshot(clock), _market(clock), clock.now()),
+        )
+        == 0
+    )
     assert probes == [4]
     reason = "Overflow" if kind == "raised" else "unverifiable evidence"
     assert f"risk_sizing_fault reason={reason}" in caplog.text
@@ -2877,7 +3692,10 @@ def test_CRO_fault_audit_keeps_exact_integrity_exception_and_fail_closed_verdict
 ) -> None:
     from backend.risk import risk_cro
 
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     errors: list[DataIntegrityError] = []
 
     def observe_error(message: object) -> DataIntegrityError:
@@ -2887,13 +3705,17 @@ def test_CRO_fault_audit_keeps_exact_integrity_exception_and_fail_closed_verdict
 
     monkeypatch.setattr(risk_cro, "DataIntegrityError", observe_error)
     options: dict[str, Any] = {"daily_loss_blocked": None} if fault == "daily_loss" else {}
-    verdict = cro.evaluate(
-        _proposal(clock),
-        _snapshot(clock),
-        None if fault == "market" else _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        **options,
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock),
+            _snapshot(clock),
+            None if fault == "market" else _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            **options,
+        ),
     )
     assert len(errors) == 1 and type(errors[0]) is DataIntegrityError
     assert str(errors[0]) == expected
@@ -2914,20 +3736,26 @@ def test_CRO_reconstructed_policy_preserves_exact_risk_budget_and_cap_audit(
         max_risk_per_trade=Decimal("0.010000000000000000000000000001"),
         sector_caps={"Information Technology": Decimal("0.350000000000000000000000000001")},
     )
-    cro = ChiefRiskOfficer(settings, _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer", partial(ChiefRiskOfficer, settings, _registry(), risk_calendar)
+    )
     assert cro.config is not settings
     assert cro.config.max_risk_per_trade == Decimal("0.010000000000000000000000000001")
     assert cro.config.config_hash == settings.config_hash
     assert cro.config.sector_caps["Information Technology"] == Decimal(
         "0.350000000000000000000000000001"
     )
-    verdict = cro.evaluate(
-        _proposal(clock, qty=8),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            _proposal(clock, qty=8),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert verdict.decision == Decision.APPROVED
     assert verdict.config_hash == settings.config_hash
@@ -2949,17 +3777,23 @@ def test_CRO_policy_import_keeps_decimal_budget_before_json_export_formatting(
     # A Python policy snapshot must retain its exact budget even when an
     # external JSON export uses ordinary numeric formatting.
     policy = ExportablePolicy(broker_account_type="CASH")
-    officer = ChiefRiskOfficer(policy, _registry(), risk_calendar)
+    officer = _returned_or_assert(
+        "ChiefRiskOfficer", partial(ChiefRiskOfficer, policy, _registry(), risk_calendar)
+    )
     assert type(officer.config.max_risk_per_trade) is Decimal
     assert officer.config.max_risk_per_trade == Decimal("0.01")
     assert officer.config.config_hash == Settings(broker_account_type="CASH").config_hash
-    result = officer.evaluate(
-        _proposal(clock, qty=8),
-        _snapshot(clock),
-        _market(clock),
-        SystemState.RUNNING,
-        clock.now(),
-        deployable=_capital(),
+    result = _returned_or_assert(
+        "evaluate",
+        partial(
+            officer.evaluate,
+            _proposal(clock, qty=8),
+            _snapshot(clock),
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     assert result.decision == Decision.APPROVED
 
@@ -2972,15 +3806,17 @@ def test_CRO_incomplete_sizing_evidence_stops_without_guessing_a_lower_quantity(
     caplog: pytest.LogCaptureFixture,
     fault: str,
 ) -> None:
-    from backend.domain.models import Verdict
 
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     evaluate = cro.evaluate
     probes: list[int] = []
 
     def incomplete(candidate: TradeProposal, *args: Any, **kwargs: Any) -> Verdict:
         probes.append(candidate.qty)
-        verdict = evaluate(candidate, *args, **kwargs)
+        verdict = _returned_or_assert("evaluate", partial(evaluate, candidate, *args, **kwargs))
         if candidate.qty != 4:
             return verdict
         rows = list(verdict.results)
@@ -2999,7 +3835,16 @@ def test_CRO_incomplete_sizing_evidence_stops_without_guessing_a_lower_quantity(
 
     monkeypatch.setattr(cro, "evaluate", incomplete)
     assert (
-        cro.max_allowed_qty(_proposal(clock, qty=8), _snapshot(clock), _market(clock), clock.now())
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(
+                cro.max_allowed_qty,
+                _proposal(clock, qty=8),
+                _snapshot(clock),
+                _market(clock),
+                clock.now(),
+            ),
+        )
         == 0
     )
     assert probes == [4]
@@ -3012,15 +3857,33 @@ def test_CRO_empty_pending_book_never_spends_cash_reserves_or_rounds_shares_up(
     risk_calendar: MarketCalendar,
     cash: str,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order = _proposal(clock, qty=8)
     book = _snapshot(clock, cash=Decimal(cash), settled_cash=Decimal(cash))
     # $500 must remain untouched; share costs are $100, including fractional
     # cash boundaries where rounding up would break the reserve.
     expected = 0 if cash in {"0", "99.99", "499.99", "500"} else 2
-    assert cro.max_allowed_qty(order, book, _market(clock), clock.now()) == expected
-    verdict = cro.evaluate(
-        order, book, _market(clock), SystemState.RUNNING, clock.now(), deployable=_capital()
+    assert (
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(cro.max_allowed_qty, order, book, _market(clock), clock.now()),
+        )
+        == expected
+    )
+    verdict = _returned_or_assert(
+        "evaluate",
+        partial(
+            cro.evaluate,
+            order,
+            book,
+            _market(clock),
+            SystemState.RUNNING,
+            clock.now(),
+            deployable=_capital(),
+        ),
     )
     row = next(row for row in verdict.results if row.rule_id == "CRO-06")
     assert row.observed == f"gross=800.00; positions=1; cash={Decimal(cash) - Decimal(800):.2f}"
@@ -3031,10 +3894,19 @@ def test_CRO_zero_cash_refusal_is_not_misreported_as_an_instrument_evaluation_fa
     risk_calendar: MarketCalendar,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order = _proposal(clock, symbol="ZZZZ", qty=8)
     book = _snapshot(clock, cash=Decimal(0), settled_cash=Decimal(0))
-    assert cro.max_allowed_qty(order, book, _market(clock), clock.now()) == 0
+    assert (
+        _returned_or_assert(
+            "max_allowed_qty",
+            partial(cro.max_allowed_qty, order, book, _market(clock), clock.now()),
+        )
+        == 0
+    )
     assert caplog.records == []
 
 
@@ -3044,17 +3916,24 @@ def test_owned_context_ignores_poisoned_process_defaults_and_preserves_caller(
 ) -> None:
     from decimal import DefaultContext, getcontext
 
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     order, book, market, capital = (
         _proposal(clock, qty=8),
         _snapshot(clock),
         _market(clock),
         _capital(),
     )
-    tiny_budget = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", max_risk_per_trade=Decimal("1E-100")),
-        _registry(),
-        risk_calendar,
+    tiny_budget = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", max_risk_per_trade=Decimal("1E-100")),
+            _registry(),
+            risk_calendar,
+        ),
     )
     saved = DefaultContext.copy()
     caller = str(getcontext())
@@ -3066,13 +3945,36 @@ def test_owned_context_ignores_poisoned_process_defaults_and_preserves_caller(
         DefaultContext.clamp = 1
         for signal in DefaultContext.traps:
             DefaultContext.traps[signal] = True
-        result = cro.evaluate(
-            order, book, market, SystemState.RUNNING, clock.now(), deployable=capital
+        result = _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate,
+                order,
+                book,
+                market,
+                SystemState.RUNNING,
+                clock.now(),
+                deployable=capital,
+            ),
         )
         assert result.decision == Decision.APPROVED
-        assert cro.max_allowed_qty(order, book, market, clock.now()) == 8
-        refused = tiny_budget.evaluate(
-            order, book, market, SystemState.RUNNING, clock.now(), deployable=capital
+        assert (
+            _returned_or_assert(
+                "max_allowed_qty", partial(cro.max_allowed_qty, order, book, market, clock.now())
+            )
+            == 8
+        )
+        refused = _returned_or_assert(
+            "evaluate",
+            partial(
+                tiny_budget.evaluate,
+                order,
+                book,
+                market,
+                SystemState.RUNNING,
+                clock.now(),
+                deployable=capital,
+            ),
         )
         assert refused.decision == Decision.VETOED
         assert next(row for row in refused.results if row.rule_id == "CRO-04").limit == "1.0000E-96"
@@ -3122,7 +4024,10 @@ def test_owned_context_7296_case_matrix_matches_exhaustive_maximum(
     """19 contexts x 4 books x 3 stops x 32 requests; no oversizing or holes."""
     from backend.risk.risk_cro import SIZING_RULES
 
-    cro = ChiefRiskOfficer(Settings(broker_account_type="CASH"), _registry(), risk_calendar)
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(ChiefRiskOfficer, Settings(broker_account_type="CASH"), _registry(), risk_calendar),
+    )
     values: dict[str, Any] = {}
     if scenario in {"equity2000", "equity9999"}:
         equity = Decimal(scenario.removeprefix("equity"))
@@ -3140,8 +4045,17 @@ def test_owned_context_7296_case_matrix_matches_exhaustive_maximum(
         seen_failure = False
         for qty in range(1, 33):
             candidate = order.model_copy(update={"qty": qty})
-            verdict = cro.evaluate(
-                candidate, book, market, SystemState.RUNNING, clock.now(), deployable=capital
+            verdict = _returned_or_assert(
+                "evaluate",
+                partial(
+                    cro.evaluate,
+                    candidate,
+                    book,
+                    market,
+                    SystemState.RUNNING,
+                    clock.now(),
+                    deployable=capital,
+                ),
             )
             evidence = [row for row in verdict.results if row.rule_id in SIZING_RULES]
             passed = len(evidence) == len(SIZING_RULES) and all(row.passed for row in evidence)
@@ -3151,7 +4065,10 @@ def test_owned_context_7296_case_matrix_matches_exhaustive_maximum(
             else:
                 seen_failure = True
             expected = max(eligible, default=0)
-            actual = cro.max_allowed_qty(candidate, book, market, clock.now())
+            actual = _returned_or_assert(
+                "max_allowed_qty",
+                partial(cro.max_allowed_qty, candidate, book, market, clock.now()),
+            )
             assert type(actual) is int and actual == expected
             assert 0 <= actual <= qty
             assert actual == 0 or actual in eligible
@@ -3212,19 +4129,33 @@ def test_CRO_sizing_fault_audit_uses_the_primary_fault_reason(
 
     from backend.domain.models import Verdict
 
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", _env_file=None), _registry(), risk_calendar
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", _env_file=None),
+            _registry(),
+            risk_calendar,
+        ),
     )
     proposal, book, market = _proposal(clock, qty=8), _snapshot(clock), _market(clock)
-    unavailable = cro.evaluate(proposal, book, None, SystemState.RUNNING, clock.now())
+    unavailable = _returned_or_assert(
+        "evaluate", partial(cro.evaluate, proposal, book, None, SystemState.RUNNING, clock.now())
+    )
     assert unavailable.snapshot_hash == "0" * 64
     rows = list(unavailable.results)
+    assert len(rows) == 14, f"fail-closed verdict has {len(rows)} audit rows, expected 14"
     rows[0] = rows[0].model_copy(update={"observed": "Subnormal"})
     rows[1] = rows[1].model_copy(update={"observed": "secondary rule evidence unavailable"})
     fault = Verdict.model_validate(unavailable.model_copy(update={"results": tuple(rows)}))
     monkeypatch.setattr(cro, "evaluate", lambda *args, **kwargs: fault)
     with caplog.at_level(logging.ERROR):
-        assert cro.max_allowed_qty(proposal, book, market, clock.now()) == 0
+        assert (
+            _returned_or_assert(
+                "max_allowed_qty", partial(cro.max_allowed_qty, proposal, book, market, clock.now())
+            )
+            == 0
+        )
     assert caplog.messages == ["risk_sizing_fault reason=Subnormal"]
 
 
@@ -3244,17 +4175,29 @@ def test_CRO_sizing_fault_is_audited_under_the_risk_namespace(
     fault: str,
     expected: str,
 ) -> None:
-    cro = ChiefRiskOfficer(
-        Settings(broker_account_type="CASH", _env_file=None), _registry(), risk_calendar
+    cro = _returned_or_assert(
+        "ChiefRiskOfficer",
+        partial(
+            ChiefRiskOfficer,
+            Settings(broker_account_type="CASH", _env_file=None),
+            _registry(),
+            risk_calendar,
+        ),
     )
     proposal, book, market = (_proposal(clock, qty=8), _snapshot(clock), _market(clock))
     if fault == "primary":
-        verdict = cro.evaluate(proposal, book, None, SystemState.RUNNING, clock.now())
+        verdict = _returned_or_assert(
+            "evaluate",
+            partial(cro.evaluate, proposal, book, None, SystemState.RUNNING, clock.now()),
+        )
         rows = list(verdict.results)
         rows[0] = rows[0].model_copy(update={"observed": "Subnormal"})
         verdict = verdict.model_copy(update={"results": tuple(rows)})
     else:
-        verdict = cro.evaluate(proposal, book, market, SystemState.RUNNING, clock.now())
+        verdict = _returned_or_assert(
+            "evaluate",
+            partial(cro.evaluate, proposal, book, market, SystemState.RUNNING, clock.now()),
+        )
         assert verdict.snapshot_hash != "0" * 64
         dropped = next(x.rule_id for x in verdict.results if x.rule_id in SIZING_RULES)
         verdict = verdict.model_copy(
@@ -3268,7 +4211,12 @@ def test_CRO_sizing_fault_is_audited_under_the_risk_namespace(
 
     monkeypatch.setattr(cro, "evaluate", evaluate)
     with caplog.at_level(logging.ERROR):
-        assert cro.max_allowed_qty(proposal, book, market, clock.now()) == 0
+        assert (
+            _returned_or_assert(
+                "max_allowed_qty", partial(cro.max_allowed_qty, proposal, book, market, clock.now())
+            )
+            == 0
+        )
     assert caplog.record_tuples == [
         ("backend.risk.risk_cro", logging.ERROR, "risk_sizing_fault reason=" + expected)
     ]
@@ -3282,20 +4230,28 @@ def test_CRO_01_to_12_plain_paper_entry_is_approved_without_raising(
     error: Exception | None = None
     verdict = None
     try:
-        cro = ChiefRiskOfficer(
-            Settings(
-                broker_account_type="CASH",
+        cro = _returned_or_assert(
+            "ChiefRiskOfficer",
+            partial(
+                ChiefRiskOfficer,
+                Settings(
+                    broker_account_type="CASH",
+                ),
+                _registry(),
+                risk_calendar,
             ),
-            _registry(),
-            risk_calendar,
         )
-        verdict = cro.evaluate(
-            _proposal(clock),
-            _snapshot(clock),
-            _market(clock),
-            SystemState.RUNNING,
-            clock.now(),
-            deployable=_capital(),
+        verdict = _returned_or_assert(
+            "evaluate",
+            partial(
+                cro.evaluate,
+                _proposal(clock),
+                _snapshot(clock),
+                _market(clock),
+                SystemState.RUNNING,
+                clock.now(),
+                deployable=_capital(),
+            ),
         )
     except Exception as caught:
         error = caught

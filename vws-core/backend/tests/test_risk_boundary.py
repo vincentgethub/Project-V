@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
@@ -67,7 +67,7 @@ def test_R_02_altered_approval_has_exact_auditable_refusal(
 
     gate = boundary(engine, boundary_cro, VetoRecorder())
     proposal, snapshot, market = trade(), book(), quote()
-    verdict = gate.evaluate(proposal, snapshot, market, deployable=capital())
+    verdict = _evaluate_or_assert(gate, proposal, snapshot, market, deployable=capital())
     assert verdict.decision == Decision.APPROVED
     rows = list(verdict.results)
     updates: dict[str, object] = {}
@@ -94,7 +94,8 @@ def test_R_02_altered_approval_has_exact_auditable_refusal(
     elif fault == "reasonless_veto":
         updates["decision"] = Decision.VETOED
     changed = verdict.model_copy(update={**updates, "results": tuple(rows)})
-    with pytest.raises(DataIntegrityError) as caught:
+    checked_error: Exception | None = None
+    try:
         gate._checked(
             changed,
             proposal,
@@ -102,20 +103,38 @@ def test_R_02_altered_approval_has_exact_auditable_refusal(
             None if fault == "market_missing" else market,
             fault == "daily_block",
         )
-    assert type(caught.value) is DataIntegrityError
-    assert str(caught.value) == message
+    except Exception as error:
+        checked_error = error
+    assert type(checked_error) is DataIntegrityError, (
+        f"boundary check raised {type(checked_error).__name__}: {checked_error}"
+    )
+    assert str(checked_error) == message
 
 
 def test_R_07_veto_sink_records_exact_safe_audit_text(caplog: pytest.LogCaptureFixture) -> None:
     sink = LoggingVetoSink()
-    with caplog.at_level(logging.WARNING, logger="backend.risk.boundary"):
-        sink.record("CRO-09", TRADE_ID)
-    assert [(row.name, row.levelno, row.getMessage()) for row in caplog.records] == [
-        (
-            "backend.risk.boundary",
-            logging.WARNING,
-            "risk_veto rule_id=CRO-09 proposal_id=50000000-0000-0000-0000-000000000001",
-        )
+    messages: list[str] = []
+    format_error: Exception | None = None
+    try:
+        with caplog.at_level(logging.WARNING, logger="backend.risk.boundary"):
+            sink.record("CRO-09", TRADE_ID)
+    except Exception as caught:
+        format_error = caught
+    assert format_error is None, (
+        f"veto log recording raised {type(format_error).__name__}: {format_error}"
+    )
+    try:
+        messages = [row.getMessage() for row in caplog.records]
+    except Exception as caught:
+        format_error = caught
+    assert format_error is None, (
+        f"veto log formatting raised {type(format_error).__name__}: {format_error}"
+    )
+    assert [(row.name, row.levelno) for row in caplog.records] == [
+        ("backend.risk.boundary", logging.WARNING)
+    ]
+    assert messages == [
+        "risk_veto rule_id=CRO-09 proposal_id=50000000-0000-0000-0000-000000000001",
     ]
 
 
@@ -239,6 +258,19 @@ def capital() -> DeployableCapital:
     )
 
 
+def _evaluate_or_assert(gate: RiskBoundary, *args: Any, **kwargs: Any) -> Verdict:
+    """R-02: a boundary evaluation that is expected to return must not raise."""
+    result: Verdict | None = None
+    error: Exception | None = None
+    try:
+        result = gate.evaluate(*args, **kwargs)
+    except Exception as caught:
+        error = caught
+    assert error is None, f"boundary evaluate raised {type(error).__name__}: {error}"
+    assert isinstance(result, Verdict)
+    return result
+
+
 def _construct_or_assert_none_raised(
     cro: ChiefRiskOfficer, state: SystemStateStore, clock: FrozenClock, sink: VetoSink | None
 ) -> RiskBoundary:
@@ -288,7 +320,8 @@ def test_concurrent_halt_keeps_entry_veto_and_valid_manual_exit_for_all_funding_
         supplied = supplied.model_copy(
             update={"status": CapitalStatus.BUFFER_BREACH, "deployable": Decimal(0)}
         )
-    verdict = gate.evaluate(
+    verdict = _evaluate_or_assert(
+        gate,
         trade(exit_=manual_exit, manual=manual_exit),
         book(held=manual_exit),
         quote(),
@@ -314,7 +347,7 @@ def test_R_03_CRO_13_warn_approval_does_not_log_veto(
 ) -> None:
     sink = VetoRecorder()
     gate = boundary(engine, boundary_cro, sink)
-    result = gate.evaluate(trade(), book(), quote(), deployable=capital())
+    result = _evaluate_or_assert(gate, trade(), book(), quote(), deployable=capital())
     assert result.decision == Decision.APPROVED
     assert len(result.results) == 14
     assert not result.results[12].passed and result.results[12].severity == Severity.WARN
@@ -330,7 +363,7 @@ def test_CRO_09_tier_veto_persists_restart(
 ) -> None:
     sink = VetoRecorder()
     gate = boundary(engine, boundary_cro, sink)
-    result = gate.evaluate(trade(), book(equity=equity), quote(), deployable=capital())
+    result = _evaluate_or_assert(gate, trade(), book(equity=equity), quote(), deployable=capital())
     assert result.decision == Decision.VETOED
     assert gate.state.current() == tier
     assert SystemStateStore(engine, FrozenClock(NOW), NoticeRecorder()).current() == tier
@@ -346,11 +379,14 @@ def test_R_09_exit_detects_halt_without_trapping_held_exit(
 ) -> None:
     gate = boundary(engine, boundary_cro)
     snapshot = book(equity="8800", held=True)
-    assert gate.evaluate(trade(exit_=True), snapshot, None).decision == Decision.APPROVED
-    assert gate.state.current() == SystemState.HALTED
-    assert gate.evaluate(trade(exit_=True), snapshot, None).decision == Decision.VETOED
     assert (
-        gate.evaluate(trade(exit_=True, manual=True), snapshot, None).decision == Decision.APPROVED
+        _evaluate_or_assert(gate, trade(exit_=True), snapshot, None).decision == Decision.APPROVED
+    )
+    assert gate.state.current() == SystemState.HALTED
+    assert _evaluate_or_assert(gate, trade(exit_=True), snapshot, None).decision == Decision.VETOED
+    assert (
+        _evaluate_or_assert(gate, trade(exit_=True, manual=True), snapshot, None).decision
+        == Decision.APPROVED
     )
 
 
@@ -369,7 +405,7 @@ def test_CRO_01_concurrent_halt_rechecks_state(
         return original()
 
     monkeypatch.setattr(gate.state, "current", changing_state)
-    result = gate.evaluate(trade(), book(), quote(), deployable=capital())
+    result = _evaluate_or_assert(gate, trade(), book(), quote(), deployable=capital())
     assert result.decision == Decision.VETOED
     assert result.results[0].rule_id == "CRO-01"
 
@@ -393,8 +429,14 @@ def test_R_02_every_boundary_failure_halts(
         monkeypatch.setattr(gate.state.ledger, "verify_chain", fail)
     else:
         gate.state.escalate(SystemState.REDUCE_ONLY, "test audit fault")
-    with pytest.raises(DataIntegrityError, match="latched HALTED"):
+    raised_error: Exception | None = None
+    try:
         gate.evaluate(trade(), book(), quote(), deployable=capital())
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, DataIntegrityError) and "latched HALTED" in str(raised_error), (
+        f"boundary evaluate raised {type(raised_error).__name__}: {raised_error}"
+    )
     assert gate.state.current() == SystemState.HALTED
 
 
@@ -408,8 +450,14 @@ def test_R_02_failed_halt_storage_surfaces_typed_error(
         raise RuntimeError("halt storage unavailable")
 
     monkeypatch.setattr(gate.state, "halt_for_error", fail)
-    with pytest.raises(DataIntegrityError, match="HALT persistence unavailable"):
+    raised_error: Exception | None = None
+    try:
         gate.evaluate(trade(), book(), quote())
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, DataIntegrityError) and "HALT persistence unavailable" in str(
+        raised_error
+    ), f"boundary evaluate raised {type(raised_error).__name__}: {raised_error}"
 
 
 @pytest.mark.parametrize(
@@ -449,8 +497,14 @@ def test_R_02_forged_verdict_cannot_approve(
         return forged
 
     monkeypatch.setattr(cro, "evaluate", returning)
-    with pytest.raises(DataIntegrityError):
+    raised_error: Exception | None = None
+    try:
         gate.evaluate(trade(), book(), quote(), deployable=capital())
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, DataIntegrityError), (
+        f"boundary evaluate raised {type(raised_error).__name__}: {raised_error}"
+    )
     assert gate.state.current() == SystemState.HALTED
 
 
@@ -460,14 +514,25 @@ def test_R_02_veto_sink_contract_fails_closed() -> None:
 
 
 def test_R_02_veto_log_contains_required_identities(caplog: pytest.LogCaptureFixture) -> None:
-    LoggingVetoSink().record("CRO-01", TRADE_ID)
-    assert "rule_id=CRO-01" in caplog.text
-    assert f"proposal_id={TRADE_ID}" in caplog.text
+    logged = ""
+    format_error: Exception | None = None
+    try:
+        LoggingVetoSink().record("CRO-01", TRADE_ID)
+        logged = caplog.text
+    except Exception as caught:
+        format_error = caught
+    assert format_error is None, (
+        f"veto log formatting raised {type(format_error).__name__}: {format_error}"
+    )
+    assert "rule_id=CRO-01" in logged
+    assert f"proposal_id={TRADE_ID}" in logged
 
 
 def test_CRO_13_known_distant_earnings_pass(engine: Engine, boundary_cro: ChiefRiskOfficer) -> None:
     context = quote().model_copy(update={"next_earnings_date": date(2026, 10, 9)})
-    result = boundary(engine, boundary_cro).evaluate(trade(), book(), context, deployable=capital())
+    result = _evaluate_or_assert(
+        boundary(engine, boundary_cro), trade(), book(), context, deployable=capital()
+    )
     assert result.decision == Decision.APPROVED
     assert result.results[-1].passed and result.results[-1].severity == Severity.BLOCK
 
@@ -524,8 +589,14 @@ def test_R_02_severity_and_financial_recommendation_attacks(
         return result
 
     monkeypatch.setattr(cro, "evaluate", returning)
-    with pytest.raises(DataIntegrityError):
+    raised_error: Exception | None = None
+    try:
         gate.evaluate(proposal, snapshot, quote(), deployable=capital())
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, DataIntegrityError), (
+        f"boundary evaluate raised {type(raised_error).__name__}: {raised_error}"
+    )
     assert gate.state.current() == SystemState.HALTED
 
 
@@ -555,11 +626,17 @@ def test_CRO_01_halt_arriving_at_escalation_is_rechecked(
     monkeypatch.setattr(gate.state, "escalate", concurrent)
     monkeypatch.setattr(cro, "evaluate", injected)
     if bad_time:
-        with pytest.raises(DataIntegrityError):
+        raised_error: Exception | None = None
+        try:
             gate.evaluate(trade(), book(), quote(), deployable=capital())
+        except Exception as caught:
+            raised_error = caught
+        assert isinstance(raised_error, DataIntegrityError), (
+            f"boundary evaluate raised {type(raised_error).__name__}: {raised_error}"
+        )
     else:
         assert (
-            gate.evaluate(trade(), book(), quote(), deployable=capital()).decision
+            _evaluate_or_assert(gate, trade(), book(), quote(), deployable=capital()).decision
             == Decision.VETOED
         )
     assert gate.state.current() == SystemState.HALTED
@@ -575,8 +652,14 @@ def test_R_02_fault_logger_failure_still_halts(
         raise RuntimeError("logging unavailable")
 
     monkeypatch.setattr(logging.getLogger("backend.risk.boundary"), "error", fail)
-    with pytest.raises(DataIntegrityError, match="latched HALTED"):
+    raised_error: Exception | None = None
+    try:
         gate.evaluate(trade(), book(), quote())
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, DataIntegrityError) and "latched HALTED" in str(raised_error), (
+        f"boundary evaluate raised {type(raised_error).__name__}: {raised_error}"
+    )
     assert gate.state.current() == SystemState.HALTED
 
 
@@ -588,10 +671,11 @@ def test_CRO_10_session_breach_and_recovery_veto_without_state_latch(
         gate.state.ledger, "boundary-paper", boundary_cro.calendar, boundary_cro.config
     )
     assert (
-        gate.evaluate(trade(), book(), quote(), deployable=capital()).decision == Decision.APPROVED
+        _evaluate_or_assert(gate, trade(), book(), quote(), deployable=capital()).decision
+        == Decision.APPROVED
     )
     loss = book(equity="9800", held=True).model_copy(update={"day_start_equity": Decimal("10000")})
-    result = gate.evaluate(trade(), loss, quote(), deployable=capital())
+    result = _evaluate_or_assert(gate, trade(), loss, quote(), deployable=capital())
     assert result.decision == Decision.VETOED
     assert next(row for row in result.results if row.rule_id == "CRO-10").passed is False
     assert gate.state.current() == SystemState.RUNNING
@@ -604,11 +688,12 @@ def test_CRO_10_session_breach_and_recovery_veto_without_state_latch(
         ),
     )
     assert (
-        restarted.evaluate(trade(), book(), quote(), deployable=capital()).decision
+        _evaluate_or_assert(restarted, trade(), book(), quote(), deployable=capital()).decision
         == Decision.VETOED
     )
     assert (
-        restarted.evaluate(trade(exit_=True), book(held=True), None).decision == Decision.APPROVED
+        _evaluate_or_assert(restarted, trade(exit_=True), book(held=True), None).decision
+        == Decision.APPROVED
     )
     assert restarted.state.current() == SystemState.RUNNING
     next_open = boundary_cro.calendar.session_open(date(2026, 10, 5))
@@ -623,7 +708,7 @@ def test_CRO_10_session_breach_and_recovery_veto_without_state_latch(
     )
     next_book = book(equity="9800").model_copy(update={"as_of": next_open})
     next_quote = quote().model_copy(update={"last_price_ts": next_open})
-    result = restarted.evaluate(next_trade, next_book, next_quote, deployable=capital())
+    result = _evaluate_or_assert(restarted, next_trade, next_book, next_quote, deployable=capital())
     assert result.decision == Decision.APPROVED
     assert result.recommended_state == SystemState.RUNNING
     assert restarted.state.current() == SystemState.RUNNING
@@ -669,8 +754,14 @@ def test_R_02_CRO_10_forged_approval_cannot_hide_persisted_session_breach(
     )
     forged = cro.evaluate(trade(), book(), quote(), SystemState.RUNNING, NOW, deployable=capital())
     monkeypatch.setattr(cro, "evaluate", lambda *args, **kwargs: forged)
-    with pytest.raises(DataIntegrityError, match="latched HALTED"):
+    raised_error: Exception | None = None
+    try:
         gate.evaluate(trade(), book(), quote(), deployable=capital())
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, DataIntegrityError) and "latched HALTED" in str(raised_error), (
+        f"boundary evaluate raised {type(raised_error).__name__}: {raised_error}"
+    )
     assert gate.state.current() == SystemState.HALTED
 
 
@@ -698,12 +789,18 @@ def test_CRO_11_operator_window_supplier_obeys_exact_bounds_and_audit(
     windows: object = [future] * size if mutable else (future,) * size
     gate.additional_blackouts = lambda: cast(tuple[BlackoutWindow, ...], windows)
     if size > 500 or mutable:
-        with pytest.raises(DataIntegrityError) as refused:
+        refused_error: Exception | None = None
+        try:
             gate.evaluate(trade(), book(), quote(), deployable=capital())
-        assert type(refused.value) is DataIntegrityError
-        assert str(refused.value) == "R-02: risk boundary failed and latched HALTED"
-        assert type(refused.value.__cause__) is DataIntegrityError
-        assert str(refused.value.__cause__) == "CRO-11: bounded immutable extra windows required"
+        except Exception as caught:
+            refused_error = caught
+        assert isinstance(refused_error, DataIntegrityError), (
+            f"boundary evaluate raised {type(refused_error).__name__}: {refused_error}"
+        )
+        assert type(refused_error) is DataIntegrityError
+        assert str(refused_error) == "R-02: risk boundary failed and latched HALTED"
+        assert type(refused_error.__cause__) is DataIntegrityError
+        assert str(refused_error.__cause__) == "CRO-11: bounded immutable extra windows required"
         records = [
             r
             for r in caplog.records
@@ -718,7 +815,7 @@ def test_CRO_11_operator_window_supplier_obeys_exact_bounds_and_audit(
             assert event is not None and event.reason == "fault: DataIntegrityError"
         assert gate.state.current() == SystemState.HALTED
     else:
-        result = gate.evaluate(trade(), book(), quote(), deployable=capital())
+        result = _evaluate_or_assert(gate, trade(), book(), quote(), deployable=capital())
         assert result.decision == Decision.APPROVED
         row = next(r for r in result.results if r.rule_id == "CRO-11")
         assert row.passed and row.observed == "clear"
@@ -752,7 +849,7 @@ def test_CRO_11_extra_windows_preserve_original_operator_blackout(
         original.clock,
         additional_blackouts=lambda: (active,) if origin == "supplier" else (),
     )
-    result = gate.evaluate(trade(), book(), quote(), deployable=capital())
+    result = _evaluate_or_assert(gate, trade(), book(), quote(), deployable=capital())
     row = next(r for r in result.results if r.rule_id == "CRO-11")
     assert result.decision == Decision.VETOED and not row.passed
     assert (row.observed, row.limit, row.message) == (
@@ -784,7 +881,7 @@ def test_CRO_01_attributed_reset_during_evaluation_requires_a_fresh_full_approva
         return result
 
     monkeypatch.setattr(cro, "evaluate", host_reset)
-    result = gate.evaluate(trade(), book(), quote(), deployable=capital())
+    result = _evaluate_or_assert(gate, trade(), book(), quote(), deployable=capital())
     assert reset and result.decision == Decision.APPROVED
     assert [r.rule_id for r in result.results] == [f"CRO-{i:02d}" for i in range(1, 15)]
     assert result.snapshot_hash == snapshot_hash(book()) and result.evaluated_at == NOW
@@ -807,7 +904,7 @@ def test_CRO_09_drawdown_escalation_retains_exact_durable_audit_reason(
     from backend.core.database import SystemEvent
 
     gate = boundary(engine, boundary_cro)
-    result = gate.evaluate(trade(), book(equity=equity), quote(), deployable=capital())
+    result = _evaluate_or_assert(gate, trade(), book(equity=equity), quote(), deployable=capital())
     assert result.decision == Decision.VETOED and result.recommended_state == expected
     assert gate.state.current() == expected
     with Session(engine) as session:
@@ -852,7 +949,7 @@ def test_CRO_09_reset_between_latch_and_recheck_does_not_erase_current_drawdown(
 
     monkeypatch.setattr(gate.state, "escalate", concurrent)
     monkeypatch.setattr(cro, "evaluate", host_reset)
-    result = gate.evaluate(trade(), book(equity="9000"), quote(), deployable=capital())
+    result = _evaluate_or_assert(gate, trade(), book(equity="9000"), quote(), deployable=capital())
     assert reset and result.decision == Decision.VETOED
     assert gate.state.current() == SystemState.REDUCE_ONLY
     with Session(engine) as session:
@@ -878,18 +975,24 @@ def test_R_02_fault_audit_or_halt_storage_failure_keeps_exact_error_provenance(
         monkeypatch.setattr(logging.getLogger("backend.risk.boundary"), "error", unavailable)
     else:
         monkeypatch.setattr(gate.state, "halt_for_error", unavailable)
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         gate.evaluate(trade(), book(), quote(), deployable=capital())
-    assert type(refused.value) is DataIntegrityError
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"boundary evaluate raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError
     if failure == "logger":
-        assert str(refused.value) == "R-02: risk boundary failed and latched HALTED"
-        assert type(refused.value.__cause__) is DataIntegrityError
-        assert str(refused.value.__cause__) == "R-02: risk fault audit unavailable (RuntimeError)"
+        assert str(refused_error) == "R-02: risk boundary failed and latched HALTED"
+        assert type(refused_error.__cause__) is DataIntegrityError
+        assert str(refused_error.__cause__) == "R-02: risk fault audit unavailable (RuntimeError)"
         assert gate.state.current() == SystemState.HALTED
     else:
-        assert str(refused.value) == "R-02: risk boundary failed; HALT persistence unavailable"
-        assert type(refused.value.__cause__) is RuntimeError
-        assert str(refused.value.__cause__) == "offline fault dependency unavailable"
+        assert str(refused_error) == "R-02: risk boundary failed; HALT persistence unavailable"
+        assert type(refused_error.__cause__) is RuntimeError
+        assert str(refused_error.__cause__) == "offline fault dependency unavailable"
 
 
 def test_R_02_CRO_10_changed_persisted_mark_policy_has_exact_integrity_refusal(
@@ -939,13 +1042,19 @@ def test_CRO_09_concealed_financial_tier_keeps_exact_integrity_cause(
     )
     forged = source.model_copy(update={"recommended_state": SystemState.RUNNING})
     monkeypatch.setattr(cro, "evaluate", lambda *args, **kwargs: forged)
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         gate.evaluate(trade(), book(equity=equity), quote(), deployable=capital())
-    assert type(refused.value) is DataIntegrityError
-    assert str(refused.value) == "R-02: risk boundary failed and latched HALTED"
-    assert type(refused.value.__cause__) is DataIntegrityError
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"boundary evaluate raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError
+    assert str(refused_error) == "R-02: risk boundary failed and latched HALTED"
+    assert type(refused_error.__cause__) is DataIntegrityError
     assert (
-        str(refused.value.__cause__)
+        str(refused_error.__cause__)
         == "CRO-09: verdict concealed required drawdown state escalation"
     )
     assert gate.state.current() == SystemState.HALTED
@@ -980,12 +1089,18 @@ def test_R_05_concurrent_tier_recheck_with_stale_verdict_keeps_exact_time_error(
 
     monkeypatch.setattr(gate.state, "escalate", concurrent)
     monkeypatch.setattr(cro, "evaluate", stale_on_halt)
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         gate.evaluate(trade(), book(), quote(), deployable=capital())
-    assert type(refused.value) is DataIntegrityError
-    assert str(refused.value) == "R-02: risk boundary failed and latched HALTED"
-    assert type(refused.value.__cause__) is DataIntegrityError
-    assert str(refused.value.__cause__) == "R-05: rechecked verdict time differs from clock"
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"boundary evaluate raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError
+    assert str(refused_error) == "R-02: risk boundary failed and latched HALTED"
+    assert type(refused_error.__cause__) is DataIntegrityError
+    assert str(refused_error.__cause__) == "R-05: rechecked verdict time differs from clock"
     assert gate.state.current() == SystemState.HALTED
     gate.state.ledger.verify_chain()
 
@@ -1000,12 +1115,18 @@ def test_R_05_initial_stale_verdict_keeps_exact_injected_clock_refusal(
     fresh = cro.evaluate(trade(), book(), quote(), SystemState.RUNNING, NOW, deployable=capital())
     stale = fresh.model_copy(update={"evaluated_at": NOW - timedelta(microseconds=1)})
     monkeypatch.setattr(cro, "evaluate", lambda *args, **kwargs: stale)
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         gate.evaluate(trade(), book(), quote(), deployable=capital())
-    assert type(refused.value) is DataIntegrityError
-    assert str(refused.value) == "R-02: risk boundary failed and latched HALTED"
-    assert type(refused.value.__cause__) is DataIntegrityError
-    assert str(refused.value.__cause__) == "R-05: verdict time does not match injected clock"
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"boundary evaluate raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError
+    assert str(refused_error) == "R-02: risk boundary failed and latched HALTED"
+    assert type(refused_error.__cause__) is DataIntegrityError
+    assert str(refused_error.__cause__) == "R-05: verdict time does not match injected clock"
     assert gate.state.current() == SystemState.HALTED
 
 
@@ -1043,18 +1164,24 @@ def test_CRO_10_concurrent_host_reset_preserves_the_persisted_session_entry_bloc
 
     monkeypatch.setattr(cro, "evaluate", concurrent)
     if faulty_approval:
-        with pytest.raises(DataIntegrityError) as refused:
+        refused_error: Exception | None = None
+        try:
             gate.evaluate(trade(), book(), quote(), deployable=capital())
-        assert type(refused.value) is DataIntegrityError
-        assert str(refused.value) == "R-02: risk boundary failed and latched HALTED"
-        assert type(refused.value.__cause__) is DataIntegrityError
+        except Exception as caught:
+            refused_error = caught
+        assert isinstance(refused_error, DataIntegrityError), (
+            f"boundary evaluate raised {type(refused_error).__name__}: {refused_error}"
+        )
+        assert type(refused_error) is DataIntegrityError
+        assert str(refused_error) == "R-02: risk boundary failed and latched HALTED"
+        assert type(refused_error.__cause__) is DataIntegrityError
         assert (
-            str(refused.value.__cause__)
+            str(refused_error.__cause__)
             == "CRO-10: approval concealed a witnessed session loss block"
         )
         assert gate.state.current() == SystemState.HALTED
     else:
-        result = gate.evaluate(trade(), book(), quote(), deployable=capital())
+        result = _evaluate_or_assert(gate, trade(), book(), quote(), deployable=capital())
         assert (
             result.decision == Decision.VETOED
             and not next(row for row in result.results if row.rule_id == "CRO-10").passed
