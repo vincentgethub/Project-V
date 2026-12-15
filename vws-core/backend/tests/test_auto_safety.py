@@ -6000,7 +6000,7 @@ def _cancel_poll_watchdog(seconds: float) -> Iterator[None]:
 async def test_SEC_73_cancel_poll_sleep_never_outlasts_its_deadline(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The last poll sleep before the deadline is shorter than the 0.05 s poll interval."""
+    """No cancellation poll sleep may be longer than the time left before the deadline."""
     import asyncio
     import sys
 
@@ -6009,34 +6009,50 @@ async def test_SEC_73_cancel_poll_sleep_never_outlasts_its_deadline(
 
     variant(harness, "SPLIT_1R")
     alert = await deliver(harness)
+    virtual = VirtualLoopClock()
 
     class PendingCancelBroker(FakeTradingClient):
+        shifted = False
+
         def cancel_order_by_id(self, order_id: Any) -> None:
             next(row for row in self.orders.values() if row["id"] == str(order_id))["status"] = (
                 "pending_cancel"
             )
 
+        def get_order_by_id(self, order_id: Any, filter: object = None) -> dict[str, Any]:
+            if not self.shifted and deadline[0] is not None:
+                # Move virtual time by 0.02 s once, so the time left before the
+                # deadline is not a whole multiple of the 0.05 s poll interval.
+                self.shifted = True
+                virtual.advance(0.02)
+            return super().get_order_by_id(order_id, filter)
+
     client = PendingCancelBroker(harness)
     built = executor(harness, client)
     real_sleep = asyncio.sleep
-    requested: list[float] = []
+    deadline: list[float | None] = [None]
+    polls: list[tuple[float, float]] = []
 
     async def record(delay: float, *args: Any, **kwargs: Any) -> Any:
         # mutmut runs the body as ..._finalize_entry_cancellation__mutmut_orig.
         if "_finalize_entry_cancellation" in sys._getframe(1).f_code.co_name:
-            requested.append(delay)
+            polls.append((delay, deadline[0] - virtual.time()))
         return await real_sleep(delay, *args, **kwargs)
 
-    virtual = VirtualLoopClock()
     try:
         await built.enter(alert.proposal_id)
         harness.state.escalate(SystemState.HALTED, "offline bounded panic")
         monkeypatch.setattr(asyncio, "sleep", record)
+        # The panic deadline is set on entry to cancel_unfilled_entries, before any wait.
+        deadline[0] = virtual.time() + harness.settings.panic_cancel_timeout_seconds
         with _cancel_poll_watchdog(10):
             with pytest.raises(ReconciliationError):
                 await built.cancel_unfilled_entries()
         monkeypatch.setattr(asyncio, "sleep", real_sleep)
-        assert requested and min(requested) < 0.05 and max(requested) <= 0.05
+        assert polls and client.shifted
+        assert all(delay <= 0.05 + 1e-9 for delay, _ in polls)
+        too_long = [(delay, left) for delay, left in polls if delay > max(left, 0.0) + 1e-9]
+        assert not too_long, f"poll sleep longer than the time left before the deadline: {too_long}"
         harness.state.ledger.verify_chain()
     finally:
         monkeypatch.setattr(asyncio, "sleep", real_sleep)

@@ -1176,3 +1176,77 @@ async def test_AX_31_third_confirmed_rejection_latches_and_survives_restart(
     assert len(client.posts) == 3
     assert not ModeStore(h.settings, h.state, "offline-paper").entries_enabled
     h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_25_confirmed_rejection_does_not_block_the_next_session_entry(
+    harness: Harness,
+) -> None:
+    """A prior entry whose latest durable state is REJECTED is not a pending duplicate."""
+    h = harness
+    client = FakeTradingClient(h)
+    client.failure = "reject"
+    with Session(h.state.engine) as session:
+        source = session.get(DataSnapshot, h.request.data_snapshot_id)
+        assert source is not None
+        bars = tuple(AsyncAlpacaMarketData._cached_bar(row) for row in source.bars)
+    rejected_orders = []
+    for number in range(2):
+        if number:
+            h.clock.current += timedelta(days=1)
+            bars = (
+                *bars,
+                bars[-1].model_copy(
+                    update={
+                        "timestamp": bars[-1].timestamp + timedelta(days=1),
+                        "open": bars[-1].open + Decimal(1),
+                        "high": bars[-1].high + Decimal(1),
+                        "low": bars[-1].low + Decimal(1),
+                        "close": bars[-1].close + Decimal(1),
+                    }
+                ),
+            )
+            refresh_quotes(h)
+            snapshot = h.state.ledger.append(
+                DataSnapshot,
+                symbol="NVDA",
+                timeframe="1Day",
+                feed="SIP",
+                adjustment="SPLIT",
+                fetched_at=h.clock.now(),
+                range_start=bars[0].timestamp,
+                range_end=bars[-1].timestamp,
+                bar_count=len(bars),
+                sha256=_bars_digest(bars)[0],
+                bars=[row.model_dump(mode="json") for row in bars],
+            )
+            found = h.swarm.hunter.hunt(
+                "NVDA", bars, h.source.inputs.portfolio, h.source.inputs.market, h.clock.now()
+            )
+            assert found.candidates
+            h.request = h.request.model_copy(
+                update={
+                    "candidate": found.candidates[0],
+                    "data_snapshot_id": snapshot.id,
+                    "portfolio": h.source.inputs.portfolio,
+                    "market": h.source.inputs.market,
+                }
+            )
+        alert = await deliver(h)
+        built = executor(h, client)
+        try:
+            outcome: Exception | None = None
+            try:
+                await built.enter(alert.proposal_id)
+            except Exception as error:
+                outcome = error
+            assert type(outcome) is OrderRejectedError, (
+                f"expected OrderRejectedError, got {outcome!r}"
+            )
+        finally:
+            await built.close()
+        rejected_orders.append(alert.id)
+        assert h.state.current() == SystemState.RUNNING
+    assert len(rejected_orders) == 2 and len(client.posts) == 2
+    h.state.ledger.verify_chain()
