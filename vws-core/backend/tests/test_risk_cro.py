@@ -474,7 +474,11 @@ def _rule(
         **kwargs,
     )
     assert len(verdict.results) == 14
-    return next(result for result in verdict.results if result.rule_id == rule_id)
+    matches = [result for result in verdict.results if result.rule_id == rule_id]
+    assert [result.rule_id for result in matches] == [rule_id], (
+        f"{rule_id} is missing from results {[result.rule_id for result in verdict.results]}"
+    )
+    return matches[0]
 
 
 def test_CRO_01_to_12_R_03_approval_is_complete_exact_and_deterministic(

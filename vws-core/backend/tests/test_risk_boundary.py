@@ -239,12 +239,26 @@ def capital() -> DeployableCapital:
     )
 
 
+def _construct_or_assert_none_raised(
+    cro: ChiefRiskOfficer, state: SystemStateStore, clock: FrozenClock, sink: VetoSink | None
+) -> RiskBoundary:
+    """R-02: building a boundary without persisted marks must not raise."""
+    built: RiskBoundary | None = None
+    error: Exception | None = None
+    try:
+        built = RiskBoundary(cro, state, clock, veto_sink=sink)
+    except Exception as caught:
+        error = caught
+    assert error is None, f"boundary without marks raised {type(error).__name__}: {error}"
+    assert isinstance(built, RiskBoundary)
+    return built
+
+
 def boundary(engine: Engine, cro: ChiefRiskOfficer, sink: VetoSink | None = None) -> RiskBoundary:
     """R-02/R-05: isolated SQLite state and injected fixed clock."""
     clock = FrozenClock(NOW)
-    return RiskBoundary(
-        cro, SystemStateStore(engine, clock, NoticeRecorder()), clock, veto_sink=sink
-    )
+    state = SystemStateStore(engine, clock, NoticeRecorder())
+    return _construct_or_assert_none_raised(cro, state, clock, sink)
 
 
 @pytest.mark.parametrize("manual_exit", [False, True])
@@ -887,10 +901,15 @@ def test_R_02_CRO_10_changed_persisted_mark_policy_has_exact_integrity_refusal(
     marks = PersistedPortfolioMarks(
         original.state.ledger, "boundary-paper", boundary_cro.calendar, changed
     )
-    with pytest.raises(DataIntegrityError) as refused:
+    refused: Exception | None = None
+    try:
         RiskBoundary(boundary_cro, original.state, original.clock, marks=marks)
-    assert type(refused.value) is DataIntegrityError
-    assert str(refused.value) == "CRO-09/CRO-10: persisted marks differ from risk policy"
+    except Exception as error:
+        refused = error
+    assert type(refused) is DataIntegrityError, (
+        f"boundary refused with {type(refused).__name__}: {refused}"
+    )
+    assert str(refused) == "CRO-09/CRO-10: persisted marks differ from risk policy"
 
 
 def test_R_02_approval_without_a_session_loss_witness_is_not_given_one_by_default(
