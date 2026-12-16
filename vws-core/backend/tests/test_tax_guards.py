@@ -49,7 +49,7 @@ from backend.tax.imports import (
 from backend.tax.lots import WashSaleMatcher
 from backend.tax.models import TaxAccount, TaxAccounts, TaxFill, TaxIncome, TaxSale
 from backend.tax.reconcile import Broker1099, ColumnMapping, load_mapping, read_1099, reconcile
-from backend.tax.reports import _cell, annual, render_report, save_report
+from backend.tax.reports import AnnualTax, _cell, annual, render_report, save_report
 from backend.tax.storage import ImportManifest, append_evidence, validate_record
 from backend.tax.storage import read_fills as stored_fills
 from backend.tests.test_accounting_service import fee_schedule, fixture, raw, state
@@ -79,6 +79,34 @@ def _first_row(rows: tuple[_T, ...], label: str) -> _T:
     return rows[0]
 
 
+def _annual_or_assert(thunk: Callable[[], AnnualTax]) -> AnnualTax:
+    """annual() is expected to return; a mutant must fail by assertion, not by raising."""
+    result = _returned_or_assert("annual", thunk)
+    assert isinstance(result, AnnualTax), f"annual returned {type(result).__name__}"
+    return result
+
+
+def _rendered(
+    thunk: Callable[[], tuple[AnnualTax, dict[str, bytes]]],
+) -> tuple[AnnualTax, dict[str, bytes]]:
+    """render_report() is expected to return a (summary, files) pair of the published types."""
+    rendered = _returned_or_assert("render_report", thunk)
+    assert isinstance(rendered, tuple) and len(rendered) == 2, "render_report returned no pair"
+    summary, files = rendered
+    assert isinstance(summary, AnnualTax), f"render_report summary is {type(summary).__name__}"
+    assert isinstance(files, dict), f"render_report files are {type(files).__name__}"
+    assert all(
+        isinstance(name, str) and isinstance(payload, bytes) for name, payload in files.items()
+    ), "render_report files must map names to bytes"
+    return summary, files
+
+
+def _file(files: dict[str, bytes], name: str) -> bytes:
+    """Report file lookup must fail by assertion when a mutant drops the file."""
+    assert name in files, f"report files lack {name}"
+    return files[name]
+
+
 @pytest.mark.parametrize("known_rates", [False, True])
 def test_TX_empty_public_totals_are_exact_decimal_money(known_rates: bool) -> None:
     profile = (
@@ -86,9 +114,13 @@ def test_TX_empty_public_totals_are_exact_decimal_money(known_rates: bool) -> No
         if known_rates
         else TaxProfile()
     )
-    book = build_tax_book((), (account(),), registry(), "PAPER")
-    result, files = render_report(
-        book, (), profile, registry(), 2026, date(2027, 2, 1), simulate=True
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
+    result, files = _rendered(
+        bind_call(
+            render_report, book, (), profile, registry(), 2026, date(2027, 2, 1), simulate=True
+        )
     )
     zero_fields = (
         "net_st",
@@ -105,8 +137,10 @@ def test_TX_empty_public_totals_are_exact_decimal_money(known_rates: bool) -> No
         "interest",
         "fees",
     )
+    dumped = result.model_dump(mode="python")
     for field in zero_fields:
-        value = result.model_dump(mode="python")[field]
+        assert field in dumped, field
+        value = dumped[field]
         assert type(value) is Decimal, field
         assert value.as_tuple() == Decimal(0).as_tuple(), field
     assert type(result.loss_deduction_limit) is Decimal
@@ -116,9 +150,9 @@ def test_TX_empty_public_totals_are_exact_decimal_money(known_rates: bool) -> No
         assert result.set_aside_estimate.as_tuple() == Decimal("0.00").as_tuple()
     else:
         assert result.set_aside_estimate is None
-    assert files["form8949.csv"].count(b"\n") == 1
-    assert files["income.csv"].count(b"\n") == 1
-    assert files["lots_open.csv"].count(b"\n") == 1
+    assert _file(files, "form8949.csv").count(b"\n") == 1
+    assert _file(files, "income.csv").count(b"\n") == 1
+    assert _file(files, "lots_open.csv").count(b"\n") == 1
 
 
 @pytest.mark.parametrize("gain", [True, False])
@@ -152,14 +186,24 @@ def test_TX_unicode_account_exports_bind_bytes_and_immutable_path(
 ) -> None:
     import hashlib
 
-    book = build_tax_book((), (account(owner),), registry(), "PAPER")
-    result, files = render_report(
-        book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(owner),), registry(), "PAPER")
     )
-    assert ("Owner accounts: " + owner + "\n").encode("utf-8") in files["README.txt"]
-    destination = save_report(tmp_path, result, files)
+    result, files = _rendered(
+        bind_call(
+            render_report, book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
+        )
+    )
+    assert ("Owner accounts: " + owner + "\n").encode("utf-8") in _file(files, "README.txt")
+    destination = _returned_or_assert(
+        "save_report", bind_call(save_report, tmp_path, result, files)
+    )
+    assert isinstance(destination, Path), f"save_report returned {type(destination).__name__}"
     assert hashlib.sha256(owner.encode("utf-8")).hexdigest()[:16] in str(destination)
-    assert save_report(tmp_path, result, files) == destination
+    assert (
+        _returned_or_assert("save_report", bind_call(save_report, tmp_path, result, files))
+        == destination
+    )
     for name, payload in files.items():
         assert (destination / name).read_bytes() == payload
 
@@ -171,13 +215,11 @@ def test_TX_empty_income_estimate_requires_every_rate(rate_mask: int) -> None:
         name: Decimal("0.125") if rate_mask & (1 << i) else None for i, name in enumerate(names)
     }
     profile = TaxProfile.model_validate(rates)
-    result = annual(
-        build_tax_book((), (account(),), registry(), "PAPER"),
-        (),
-        profile,
-        2026,
-        date(2027, 2, 1),
-        simulate=True,
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
+    result = _annual_or_assert(
+        bind_call(annual, book, (), profile, 2026, date(2027, 2, 1), simulate=True)
     )
     assert result.net_capital.as_tuple() == Decimal(0).as_tuple()
     if rate_mask == 15:
@@ -314,10 +356,11 @@ def test_TX_income_documented_classifications_and_defaults() -> None:
         classification_proof_sha256="a" * 64,
     )
     rates = TaxProfile(federal_st_rate=Decimal(".22"), federal_lt_rate=Decimal(".15"))
-    assert (
-        annual(book(), (classified,), rates, 2026, date(2026, 10, 2), simulate=True).dividends == 1
+    classified_totals = _annual_or_assert(
+        bind_call(annual, book(), (classified,), rates, 2026, date(2026, 10, 2), simulate=True)
     )
-    assert book().sales[0].realized_before_wash == Decimal(-5)
+    assert classified_totals.dividends == 1
+    assert _first_row(book().sales, "book.sales").realized_before_wash == Decimal(-5)
     with pytest.raises(DataIntegrityError):
         anniversary(date(9999, 1, 1))
 

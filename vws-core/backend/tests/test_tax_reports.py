@@ -37,7 +37,15 @@ from backend.tax.reconcile import (
     reconciliation_csv,
     summary,
 )
-from backend.tax.reports import _cell, _csv, _net_terms, annual, render_report, save_report
+from backend.tax.reports import (
+    AnnualTax,
+    _cell,
+    _csv,
+    _net_terms,
+    annual,
+    render_report,
+    save_report,
+)
 from backend.tax.storage import read_fills
 from backend.tests.test_tax_accounting import account, fill
 from backend.tests.test_wash_sales import exact_tax_error, registry
@@ -55,6 +63,41 @@ def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
         error = caught
     assert error is None, f"{label} raised {type(error).__name__}: {error}"
     return cast(_T, result)
+
+
+def _annual_or_assert(thunk: Callable[[], AnnualTax]) -> AnnualTax:
+    """annual() is expected to return; a mutant must fail by assertion, not by raising."""
+    result = _returned_or_assert("annual", thunk)
+    assert isinstance(result, AnnualTax), f"annual returned {type(result).__name__}"
+    return result
+
+
+def _rendered(
+    thunk: Callable[[], tuple[AnnualTax, dict[str, bytes]]],
+) -> tuple[AnnualTax, dict[str, bytes]]:
+    """render_report() is expected to return a (summary, files) pair of the published types."""
+    rendered = _returned_or_assert("render_report", thunk)
+    assert isinstance(rendered, tuple) and len(rendered) == 2, "render_report returned no pair"
+    summary, files = rendered
+    assert isinstance(summary, AnnualTax), f"render_report summary is {type(summary).__name__}"
+    assert isinstance(files, dict), f"render_report files are {type(files).__name__}"
+    assert all(
+        isinstance(name, str) and isinstance(payload, bytes) for name, payload in files.items()
+    ), "render_report files must map names to bytes"
+    return summary, files
+
+
+def _file(files: dict[str, bytes], name: str) -> bytes:
+    """Report file lookup must fail by assertion when a mutant drops the file."""
+    assert name in files, f"report files lack {name}"
+    return files[name]
+
+
+def _terms_or_assert(st: Decimal, lt: Decimal) -> tuple[Decimal, Decimal]:
+    """_net_terms() is expected to return a Decimal pair; a mutant must fail by assertion."""
+    terms = _returned_or_assert("_net_terms", bind_call(_net_terms, st, lt))
+    assert isinstance(terms, tuple) and len(terms) == 2, "_net_terms returned no pair"
+    return terms
 
 
 def test_all_simulated_export_headers_rows_and_immutable_files(tmp_path: Path) -> None:
@@ -146,13 +189,16 @@ def test_net_loss_limit_and_carryover(status: str, deduction: str, carry: str) -
             "PAPER",
         ),
     )
-    totals = annual(
-        book,
-        (),
-        TaxProfile.model_validate({"filing_status": status}),
-        2026,
-        date(2027, 2, 1),
-        simulate=True,
+    totals = _annual_or_assert(
+        bind_call(
+            annual,
+            book,
+            (),
+            TaxProfile.model_validate({"filing_status": status}),
+            2026,
+            date(2027, 2, 1),
+            simulate=True,
+        )
     )
     assert totals.loss_deduction_estimate == Decimal(
         deduction
@@ -241,8 +287,14 @@ def test_corrected_import_appends_versions_preserves_original_hashes(
 
 @pytest.mark.parametrize("text", ["+SUM(A1)", "-2+3", "@SUM(A1)", "\t=1", "\r=1"])
 def test_TX_10_csv_text_cannot_be_interpreted_as_a_spreadsheet_formula(text: str) -> None:
-    payload = _csv(("description",), ((text,),), SIMULATED)
-    row = list(csv.reader(io.StringIO(payload.decode())))[1]
+    payload = _returned_or_assert("_csv", bind_call(_csv, ("description",), ((text,),), SIMULATED))
+    assert isinstance(payload, bytes), f"_csv returned {type(payload).__name__}"
+    text_payload = _returned_or_assert("payload.decode", bind_call(payload.decode))
+    rows = _returned_or_assert(
+        "csv.reader", bind_call(lambda: list(csv.reader(io.StringIO(text_payload))))
+    )
+    assert len(rows) == 2, f"_csv wrote {len(rows)} rows"
+    row = rows[1]
     assert row[1] == "'" + text
     assert row[-1] == NOTICE
 
@@ -272,7 +324,7 @@ def test_TX_07_schedule_d_offsets_only_opposite_terms(
     lt: str,
     result: tuple[str, str],
 ) -> None:
-    assert _net_terms(Decimal(st), Decimal(lt)) == tuple(Decimal(value) for value in result)
+    assert _terms_or_assert(Decimal(st), Decimal(lt)) == tuple(Decimal(value) for value in result)
 
 
 @pytest.mark.parametrize(
@@ -404,13 +456,16 @@ def test_TX_08_exact_rate_tail_cannot_round_a_positive_cent_remainder_down(
     )
     # One dollar times a finite rate strictly above .01 requires a two-cent ceiling.
     rate = Decimal("0.01" + "0" * extra_places + "1")
-    totals = annual(
-        book,
-        (income,),
-        TaxProfile(federal_st_rate=rate, federal_lt_rate=Decimal(0)),
-        2026,
-        date(2027, 2, 1),
-        simulate=True,
+    totals = _annual_or_assert(
+        bind_call(
+            annual,
+            book,
+            (income,),
+            TaxProfile(federal_st_rate=rate, federal_lt_rate=Decimal(0)),
+            2026,
+            date(2027, 2, 1),
+            simulate=True,
+        )
     )
     assert totals.set_aside_estimate == Decimal("0.02")
 
@@ -422,7 +477,9 @@ def test_TX_08_all_rates_unavailable_still_reports_totals_without_an_estimate() 
     profile = TaxProfile(
         federal_st_rate=None, federal_lt_rate=None, state_rate=None, niit_rate=None
     )
-    totals = annual(book, (), profile, 2026, date(2027, 2, 1), simulate=True)
+    totals = _annual_or_assert(
+        bind_call(annual, book, (), profile, 2026, date(2027, 2, 1), simulate=True)
+    )
     assert totals.set_aside_estimate is None
     assert totals.net_st == 0 and totals.net_lt == 0
 
@@ -434,13 +491,17 @@ def test_TX_05_export_discloses_open_or_complete_year_end_wash_window(
     book = _returned_or_assert(
         "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
     )
-    totals, files = render_report(book, (), TaxProfile(), registry(), 2026, day, simulate=True)
-    assert totals.wash_window_complete == complete
-    line = next(
-        line
-        for line in files["README.txt"].decode().splitlines()
-        if line.startswith("Wash replacement window:")
+    totals, files = _rendered(
+        bind_call(render_report, book, (), TaxProfile(), registry(), 2026, day, simulate=True)
     )
+    assert totals.wash_window_complete == complete
+    window_lines = [
+        line
+        for line in _file(files, "README.txt").decode().splitlines()
+        if line.startswith("Wash replacement window:")
+    ]
+    assert len(window_lines) == 1, window_lines
+    line = window_lines[0]
     assert line == (
         "Wash replacement window: complete through the required date."
         if complete
@@ -453,7 +514,11 @@ def test_TX_07_supported_tax_year_endpoints(year: int) -> None:
     book = _returned_or_assert(
         "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
     )
-    totals = annual(book, (), TaxProfile(), year, date(min(year + 1, 9999), 2, 1), simulate=True)
+    totals = _annual_or_assert(
+        bind_call(
+            annual, book, (), TaxProfile(), year, date(min(year + 1, 9999), 2, 1), simulate=True
+        )
+    )
     assert totals.year == year and totals.wash_window_complete
 
 
@@ -523,7 +588,10 @@ def test_TX_06_zero_fee_is_valid_income_evidence() -> None:
         date=date(2026, 10, 2),
         amount=Decimal(0),
     )
-    assert annual(book, (zero,), TaxProfile(), 2026, date(2027, 2, 1), simulate=True).fees == 0
+    zero_fee_totals = _annual_or_assert(
+        bind_call(annual, book, (zero,), TaxProfile(), 2026, date(2027, 2, 1), simulate=True)
+    )
+    assert zero_fee_totals.fees == 0
 
 
 def csv_records(payload: bytes) -> tuple[list[str], list[dict[str, str]]]:
@@ -552,10 +620,12 @@ def test_TX_07_8949_rows_have_correct_term_box_status_and_wash_code(
             "PAPER",
         ),
     )
-    _, files = render_report(
-        book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
+    _, files = _rendered(
+        bind_call(
+            render_report, book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
+        )
     )
-    headers, records = csv_records(files["form8949.csv"])
+    headers, records = csv_records(_file(files, "form8949.csv"))
     assert headers[1:-1] == [
         "account_id",
         "description",
@@ -614,15 +684,18 @@ def test_TX_01_07_export_selection_filters_account_and_year_in_every_table() -> 
             ]
         )
     )
-    totals, files = render_report(
-        book,
-        incomes,
-        TaxProfile(),
-        registry(),
-        2026,
-        date(2027, 2, 1),
-        account="tax",
-        simulate=True,
+    totals, files = _rendered(
+        bind_call(
+            render_report,
+            book,
+            incomes,
+            TaxProfile(),
+            registry(),
+            2026,
+            date(2027, 2, 1),
+            account="tax",
+            simulate=True,
+        )
     )
     assert (
         totals.accounts == ("tax",)
@@ -630,9 +703,9 @@ def test_TX_01_07_export_selection_filters_account_and_year_in_every_table() -> 
         and totals.interest == Decimal("2")
     )
     for name in ("form8949.csv", "income.csv", "lots_open.csv"):
-        _, records = csv_records(files[name])
+        _, records = csv_records(_file(files, name))
         assert len(records) == 1 and records[0]["account_id"] == "tax"
-    ih, ir = csv_records(files["income.csv"])
+    ih, ir = csv_records(_file(files, "income.csv"))
     assert ih[1:-1] == [
         "account_id",
         "date",
@@ -644,7 +717,7 @@ def test_TX_01_07_export_selection_filters_account_and_year_in_every_table() -> 
     assert (
         ir[0]["date"] == "2026-10-02" and ir[0]["type"] == "INT" and Decimal(ir[0]["amount"]) == 2
     )
-    lh, lr = csv_records(files["lots_open.csv"])
+    lh, lr = csv_records(_file(files, "lots_open.csv"))
     assert lh[1:-1] == [
         "account_id",
         "symbol",
@@ -656,7 +729,7 @@ def test_TX_01_07_export_selection_filters_account_and_year_in_every_table() -> 
         "acquisition_id",
     ]
     assert lr[0]["symbol"] == "AAA" and lr[0]["qty"] == "10"
-    sh, sr = csv_records(files["schedule_d_summary.csv"])
+    sh, sr = csv_records(_file(files, "schedule_d_summary.csv"))
     assert sh.count("notice") == 1 and "accounts" not in sh
     assert Decimal(sr[0]["net_st"]) == 20 and Decimal(sr[0]["interest"]) == 2
 
@@ -667,9 +740,11 @@ def test_TX_01_live_exports_keep_estimate_label_and_multiple_owner_names() -> No
         "build_tax_book",
         bind_call(build_tax_book, (live,), (account(), account("other")), registry(), "LIVE"),
     )
-    _, files = render_report(book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1))
+    _, files = _rendered(
+        bind_call(render_report, book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1))
+    )
     assert (
-        files["README.txt"]
+        _file(files, "README.txt")
         .decode()
         .startswith("LIVE - ESTIMATE\n" + NOTICE + "\nOwner accounts: tax, other\n")
     )
@@ -687,12 +762,15 @@ def test_TX_07_export_payload_capacity_is_inclusive(
     book = _returned_or_assert(
         "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
     )
-    totals, files = render_report(
-        book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
+    totals, files = _rendered(
+        bind_call(
+            render_report, book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
+        )
     )
     files["README.txt"] = b"x" * size
     if accepted:
-        path = save_report(tmp_path, totals, files)
+        path = _returned_or_assert("save_report", bind_call(save_report, tmp_path, totals, files))
+        assert isinstance(path, Path), f"save_report returned {type(path).__name__}"
         assert (path / "README.txt").stat().st_size == size
     else:
         with exact_tax_error(
@@ -825,7 +903,9 @@ def test_TX_06_income_capacity_is_exact_and_never_silently_truncates(
     )
     incomes = tuple(row.model_copy(update={"activity_id": f"int-{i}"}) for i in range(count))
     if accepted:
-        totals = annual(book, incomes, TaxProfile(), 2026, date(2027, 2, 1), simulate=True)
+        totals = _annual_or_assert(
+            bind_call(annual, book, incomes, TaxProfile(), 2026, date(2027, 2, 1), simulate=True)
+        )
         assert totals.interest == Decimal("0.100000")
     else:
         with pytest.raises(DataIntegrityError):
@@ -913,8 +993,9 @@ def test_TX_06_zero_capital_term_does_not_change_other_term_or_attested_zero_tex
     st: str, lt: str, expected: tuple[str, str]
 ) -> None:
     # Zero has no cross-term loss to allocate. Keep each term's own exact audit text.
-    result = _net_terms(Decimal(st), Decimal(lt))
-    assert tuple(_cell(value) for value in result) == expected
+    result = _terms_or_assert(Decimal(st), Decimal(lt))
+    cells = tuple(_returned_or_assert("_cell", bind_call(_cell, value)) for value in result)
+    assert cells == expected
 
 
 @pytest.mark.parametrize(
