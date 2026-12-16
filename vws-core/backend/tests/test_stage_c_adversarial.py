@@ -171,14 +171,22 @@ def _check(
     flags: AccountFlags | None = FLAGS,
     now: datetime = NOW,
 ) -> dict[str, RuleResult]:
-    results = engine.check(
-        proposal or _proposal(),
-        snapshot or _snapshot(),
-        lots,
-        history,
-        accounts,
-        now,
-        flags=flags,
+    results: tuple[RuleResult, ...] | list[RuleResult] = ()
+    check_error: Exception | None = None
+    try:
+        results = engine.check(
+            proposal or _proposal(),
+            snapshot or _snapshot(),
+            lots,
+            history,
+            accounts,
+            now,
+            flags=flags,
+        )
+    except Exception as caught:
+        check_error = caught
+    assert check_error is None, (
+        f"compliance check raised {type(check_error).__name__}: {check_error}"
     )
     assert [row.rule_id for row in results] == [f"CMP-0{number}" for number in range(1, 8)]
     return {row.rule_id: row for row in results}

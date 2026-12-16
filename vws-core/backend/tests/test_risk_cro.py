@@ -520,6 +520,15 @@ def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
     return cast(_T, result)
 
 
+def _result_row(results: Any, rule_id: str) -> Any:
+    """A rule lookup must fail by assertion, naming the rows actually returned."""
+    matches = [rule for rule in results if rule.rule_id == rule_id]
+    assert len(matches) == 1, (
+        f"{rule_id} not present exactly once in CRO results {[r.rule_id for r in results]}"
+    )
+    return matches[0]
+
+
 def _rule(
     cro: ChiefRiskOfficer,
     clock: FrozenClock,
@@ -813,7 +822,7 @@ def test_CRO_02_R_02_defensive_shape_veto_even_if_model_validation_bypassed(
         ),
     )
     assert verdict.decision == Decision.VETOED
-    assert not next(rule for rule in verdict.results if rule.rule_id == "CRO-02").passed
+    assert not _result_row(verdict.results, "CRO-02").passed
 
 
 @pytest.mark.parametrize(
@@ -879,7 +888,7 @@ def test_CRO_02_R_02_unknown_suspect_future_snapshot_nonpositive_equity(
             ),
         )
         assert verdict.decision == Decision.VETOED
-        assert not next(rule for rule in verdict.results if rule.rule_id == "CRO-02").passed
+        assert not _result_row(verdict.results, "CRO-02").passed
 
 
 @pytest.mark.parametrize(
@@ -1576,9 +1585,7 @@ def test_CRO_12_funding_all_statuses(
             deployable=_capital(status),
         ),
     )
-    assert next(rule for rule in verdict.results if rule.rule_id == "CRO-12").passed == (
-        status == CapitalStatus.OK
-    )
+    assert _result_row(verdict.results, "CRO-12").passed == (status == CapitalStatus.OK)
     missing = _returned_or_assert(
         "evaluate",
         partial(
@@ -2438,7 +2445,18 @@ def test_CRO_04_add_reserves_existing_and_pending_shares_at_the_worse_stop(
         if r.rule_id == "CRO-04"
     )
     assert row.passed is passed and row.severity == Severity.BLOCK
-    assert Decimal(row.observed) == expected and Decimal(row.limit) == Decimal(100)
+    observed: Decimal | None = None
+    limit: Decimal | None = None
+    decimal_error: Exception | None = None
+    try:
+        observed, limit = Decimal(row.observed), Decimal(row.limit)
+    except Exception as caught:
+        decimal_error = caught
+    assert decimal_error is None, (
+        f"CRO-04 audit values are not decimals: {type(decimal_error).__name__}: {decimal_error}"
+        f" (observed={row.observed!r}, limit={row.limit!r})"
+    )
+    assert observed == expected and limit == Decimal(100)
     assert row.message == "reserved stop risk plus slippage fits budget"
 
 
@@ -3095,7 +3113,18 @@ def test_CRO_14_two_shares_at_the_exact_portfolio_stop_risk_cap_are_allowed(
     )
     row = next(row for row in result.results if row.rule_id == "CRO-14")
     assert row.passed and row.severity == Severity.BLOCK
-    assert Decimal(row.observed) == Decimal(10) and Decimal(row.limit) == Decimal(10)
+    observed: Decimal | None = None
+    limit: Decimal | None = None
+    decimal_error: Exception | None = None
+    try:
+        observed, limit = Decimal(row.observed), Decimal(row.limit)
+    except Exception as caught:
+        decimal_error = caught
+    assert decimal_error is None, (
+        f"CRO-14 audit values are not decimals: {type(decimal_error).__name__}: {decimal_error}"
+        f" (observed={row.observed!r}, limit={row.limit!r})"
+    )
+    assert observed == Decimal(10) and limit == Decimal(10)
     assert row.message == "total held, pending and new stop risk fits the portfolio cap"
     assert result.decision == Decision.APPROVED and result.recommended_state == SystemState.RUNNING
 

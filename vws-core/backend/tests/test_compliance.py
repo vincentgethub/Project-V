@@ -65,6 +65,12 @@ def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
     return cast(_T, result)
 
 
+def _rule_row(rows: dict[str, RuleResult], rule_id: str) -> RuleResult:
+    """A rule lookup must fail by assertion, naming the rows actually returned."""
+    assert rule_id in rows, f"{rule_id} missing from compliance audit rows {sorted(rows)}"
+    return rows[rule_id]
+
+
 def test_CMP_03_missing_calendar_preserves_exact_configuration_and_integrity_faults(
     engine: ComplianceEngine,
 ) -> None:
@@ -192,10 +198,15 @@ def test_CMP_broker_refusal_keeps_exact_audit_without_trapping_held_exit(
     engine: ComplianceEngine, selling: bool, fault: str
 ) -> None:
     flags = None if fault == "missing" else FLAGS.model_copy(update={fault: True})
-    result = _returned_or_assert(
-        "check",
-        bind_call(check, engine, selling=selling, lots=(lot(),) if selling else (), flags=flags),
-    )["CMP-06"]
+    result = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check, engine, selling=selling, lots=(lot(),) if selling else (), flags=flags
+            ),
+        ),
+        "CMP-06",
+    )
     assert result.rule_id == "CMP-06" and result.passed is False
     assert result.severity == (Severity.WARN if selling else Severity.BLOCK)
     assert result.limit == (
@@ -386,7 +397,7 @@ def test_CMP_zero_wash_loss_audit_is_exact_and_keeps_all_rule_types(
     rows = _returned_or_assert(
         "check", bind_call(check, engine, selling=selling, lots=(lot(),) if selling else ())
     )
-    row = rows["CMP-02" if selling else "CMP-01"]
+    row = _rule_row(rows, "CMP-02" if selling else "CMP-01")
     assert row.passed is True
     assert type(row.observed) is str and row.observed == "0"
     assert row.limit == "0"
@@ -434,7 +445,9 @@ def test_CMP_imported_policy_keeps_exact_decimal_before_json_export_formatting(
     assert type(rebuilt.config.max_risk_per_trade) is Decimal
     assert rebuilt.config.max_risk_per_trade == Decimal("0.01")
     assert rebuilt.config.config_hash == Settings(broker_account_type="CASH").config_hash
-    assert _returned_or_assert("check", bind_call(check, rebuilt))["CMP-01"].passed is True
+    assert (
+        _rule_row(_returned_or_assert("check", bind_call(check, rebuilt)), "CMP-01").passed is True
+    )
 
 
 def test_CMP_canonical_audit_retains_decimal_text_before_json_export_formatting() -> None:
@@ -555,10 +568,13 @@ def check(
 def test_CMP_01_forward_day30_inclusive_day31_excluded(
     engine: ComplianceEngine, days: int, expected: bool
 ) -> None:
-    result = _returned_or_assert(
-        "check",
-        bind_call(check, engine, history=(trade(1, side=Side.SELL, days=days, loss="100"),)),
-    )["CMP-01"]
+    result = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(check, engine, history=(trade(1, side=Side.SELL, days=days, loss="100"),)),
+        ),
+        "CMP-01",
+    )
     assert result.passed is expected
     assert result.severity == Severity.BLOCK
     assert Decimal(result.observed) == (Decimal(0) if expected else Decimal("10"))
@@ -571,10 +587,15 @@ def test_CMP_01_warn_mode_and_forward_ira_permanent_loss(
         "ComplianceEngine",
         bind_call(ComplianceEngine, Settings(wash_sale_mode="WARN"), engine.registry, calendar),
     )
-    result = _returned_or_assert(
-        "check",
-        bind_call(check, warning, history=(trade(1, side=Side.SELL, account="other", loss="100"),)),
-    )["CMP-01"]
+    result = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check, warning, history=(trade(1, side=Side.SELL, account="other", loss="100"),)
+            ),
+        ),
+        "CMP-01",
+    )
     assert not result.passed and result.severity == Severity.WARN
     candidate = proposal(account_id="ira")
     state = snapshot(account_id="ira")
@@ -599,30 +620,41 @@ def test_CMP_01_warn_mode_and_forward_ira_permanent_loss(
 def test_CMP_02_backward_cross_account_substantially_identical_day_boundary(
     engine: ComplianceEngine, days: int, expected: bool
 ) -> None:
-    result = _returned_or_assert(
-        "check",
-        bind_call(
-            check,
-            engine,
-            selling=True,
-            lots=(lot(),),
-            history=(trade(1, days=days, symbol="MSFT", account="other", qty=1),),
+    result = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check,
+                engine,
+                selling=True,
+                lots=(lot(),),
+                history=(trade(1, days=days, symbol="MSFT", account="other", qty=1),),
+            ),
         ),
-    )["CMP-02"]
+        "CMP-02",
+    )
     assert result.passed is expected and result.severity == Severity.WARN
     assert Decimal(result.observed) == (Decimal(0) if expected else Decimal("10"))
 
 
 def test_CMP_02_backward_sale_profit_and_ira_loss_are_warn_only(engine: ComplianceEngine) -> None:
-    profitable = _returned_or_assert(
-        "check",
-        bind_call(check, engine, selling=True, lots=(lot(basis="90"),), history=(trade(1),)),
-    )["CMP-02"]
+    profitable = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(check, engine, selling=True, lots=(lot(basis="90"),), history=(trade(1),)),
+        ),
+        "CMP-02",
+    )
     assert profitable.passed
-    permanent = _returned_or_assert(
-        "check",
-        bind_call(check, engine, selling=True, lots=(lot(),), history=(trade(1, account="ira"),)),
-    )["CMP-02"]
+    permanent = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check, engine, selling=True, lots=(lot(),), history=(trade(1, account="ira"),)
+            ),
+        ),
+        "CMP-02",
+    )
     assert not permanent.passed and "permanent" in permanent.message
     assert all(
         row.severity == Severity.WARN
@@ -704,9 +736,12 @@ def test_CMP_03_settled_cash_exact_notional_boundary(
     engine: ComplianceEngine, cash: str, expected: bool
 ) -> None:
     assert (
-        _returned_or_assert(
-            "check", bind_call(check, engine, state_changes={"settled_cash": Decimal(cash)})
-        )["CMP-03"].passed
+        _rule_row(
+            _returned_or_assert(
+                "check", bind_call(check, engine, state_changes={"settled_cash": Decimal(cash)})
+            ),
+            "CMP-03",
+        ).passed
         is expected
     )
 
@@ -715,22 +750,28 @@ def test_CMP_03_pending_buys_reserve_settled_cash_and_margin_is_exempt(
     engine: ComplianceEngine,
 ) -> None:
     pending = OpenOrder(symbol="AAPL", side=Side.BUY, qty=1, limit_price=Decimal("100"))
-    assert not _returned_or_assert(
-        "check",
-        bind_call(
-            check,
-            engine,
-            state_changes={"settled_cash": Decimal("199.99"), "open_orders": (pending,)},
+    assert not _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check,
+                engine,
+                state_changes={"settled_cash": Decimal("199.99"), "open_orders": (pending,)},
+            ),
         ),
-    )["CMP-03"].passed
-    assert _returned_or_assert(
-        "check",
-        bind_call(
-            check,
-            engine,
-            state_changes={"account_type": AccountType.MARGIN, "settled_cash": Decimal(0)},
+        "CMP-03",
+    ).passed
+    assert _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check,
+                engine,
+                state_changes={"account_type": AccountType.MARGIN, "settled_cash": Decimal(0)},
+            ),
         ),
-    )["CMP-03"].passed
+        "CMP-03",
+    ).passed
 
 
 @pytest.mark.parametrize(
@@ -745,9 +786,12 @@ def test_CMP_03_pending_buys_reserve_settled_cash_and_margin_is_exempt(
 def test_CMP_03_good_faith_sale_only_warns_at_settlement_boundary(
     engine: ComplianceEngine, funding: date | None, expected: bool
 ) -> None:
-    row = _returned_or_assert(
-        "check", bind_call(check, engine, selling=True, lots=(lot(funding=funding),))
-    )["CMP-03"]
+    row = _rule_row(
+        _returned_or_assert(
+            "check", bind_call(check, engine, selling=True, lots=(lot(funding=funding),))
+        ),
+        "CMP-03",
+    )
     assert row.passed is expected and row.severity == Severity.WARN
 
 
@@ -796,9 +840,12 @@ def test_CMP_04_no_borrowing_exact_cash_boundary(
     engine: ComplianceEngine, cash: str, expected: bool
 ) -> None:
     assert (
-        _returned_or_assert(
-            "check", bind_call(check, engine, state_changes={"cash": Decimal(cash)})
-        )["CMP-04"].passed
+        _rule_row(
+            _returned_or_assert(
+                "check", bind_call(check, engine, state_changes={"cash": Decimal(cash)})
+            ),
+            "CMP-04",
+        ).passed
         is expected
     )
 
@@ -808,14 +855,17 @@ def test_CMP_04_margin_minimum_equity_operator_guard_boundary(
     engine: ComplianceEngine, equity: str, expected: bool
 ) -> None:
     assert (
-        _returned_or_assert(
-            "check",
-            bind_call(
-                check,
-                engine,
-                state_changes={"account_type": AccountType.MARGIN, "equity": Decimal(equity)},
+        _rule_row(
+            _returned_or_assert(
+                "check",
+                bind_call(
+                    check,
+                    engine,
+                    state_changes={"account_type": AccountType.MARGIN, "equity": Decimal(equity)},
+                ),
             ),
-        )["CMP-04"].passed
+            "CMP-04",
+        ).passed
         is expected
     )
 
@@ -855,15 +905,18 @@ def test_CMP_05_both_regimes_and_25000_exact_legacy_boundary(
             calendar,
         ),
     )
-    row = _returned_or_assert(
-        "check",
-        bind_call(
-            check,
-            guarded,
-            history=legacy_history(),
-            state_changes={"account_type": AccountType.MARGIN, "equity": Decimal(equity)},
+    row = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check,
+                guarded,
+                history=legacy_history(),
+                state_changes={"account_type": AccountType.MARGIN, "equity": Decimal(equity)},
+            ),
         ),
-    )["CMP-05"]
+        "CMP-05",
+    )
     assert not row.passed and row.severity == severity
     assert "completed=3" in row.observed
 
@@ -878,19 +931,24 @@ def test_CMP_05_legacy_three_count_and_cash_account_boundary(
         ),
     )
     for history in (legacy_history()[2:], legacy_history()):
-        row = _returned_or_assert("check", bind_call(check, guarded, history=history))["CMP-05"]
+        row = _rule_row(
+            _returned_or_assert("check", bind_call(check, guarded, history=history)), "CMP-05"
+        )
         assert row.severity == Severity.WARN
-    assert _returned_or_assert("check", bind_call(check, guarded))["CMP-05"].passed
-    exit_result = _returned_or_assert(
-        "check",
-        bind_call(
-            check,
-            guarded,
-            selling=True,
-            lots=(lot(),),
-            history=(*legacy_history()[:-1], trade(30, days=0)),
+    assert _rule_row(_returned_or_assert("check", bind_call(check, guarded)), "CMP-05").passed
+    exit_result = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check,
+                guarded,
+                selling=True,
+                lots=(lot(),),
+                history=(*legacy_history()[:-1], trade(30, days=0)),
+            ),
         ),
-    )["CMP-05"]
+        "CMP-05",
+    )
     assert not exit_result.passed and exit_result.severity == Severity.WARN
 
 
@@ -905,12 +963,15 @@ def test_CMP_06_each_exact_current_broker_flag_requires_halt(
         if field == "missing"
         else FLAGS.model_copy(update={field: "ACCOUNT_UPDATED" if field == "status" else True})
     )
-    row = _returned_or_assert("check", bind_call(check, engine, flags=flags))["CMP-06"]
+    row = _rule_row(_returned_or_assert("check", bind_call(check, engine, flags=flags)), "CMP-06")
     assert not row.passed and row.severity == Severity.BLOCK and "HALTED required" in row.message
     assert (
-        _returned_or_assert(
-            "check", bind_call(check, engine, selling=True, lots=(lot(),), flags=flags)
-        )["CMP-06"].severity
+        _rule_row(
+            _returned_or_assert(
+                "check", bind_call(check, engine, selling=True, lots=(lot(),), flags=flags)
+            ),
+            "CMP-06",
+        ).severity
         == Severity.WARN
     )
 
@@ -918,7 +979,7 @@ def test_CMP_06_each_exact_current_broker_flag_requires_halt(
 def test_CMP_07_allowlist_restricted_leveraged_inverse_and_unknown_names(
     engine: ComplianceEngine, calendar: MarketCalendar
 ) -> None:
-    assert _returned_or_assert("check", bind_call(check, engine))["CMP-07"].passed
+    assert _rule_row(_returned_or_assert("check", bind_call(check, engine)), "CMP-07").passed
     restricted = _returned_or_assert(
         "ComplianceEngine",
         bind_call(
@@ -929,15 +990,20 @@ def test_CMP_07_allowlist_restricted_leveraged_inverse_and_unknown_names(
             restricted_symbols=frozenset({"AAPL"}),
         ),
     )
-    assert not _returned_or_assert("check", bind_call(check, restricted))["CMP-07"].passed
+    assert not _rule_row(
+        _returned_or_assert("check", bind_call(check, restricted)), "CMP-07"
+    ).passed
     registry = InstrumentRegistry.from_csv(Path(__file__).resolve().parents[2] / "config")
     sample = _returned_or_assert(
         "ComplianceEngine", bind_call(ComplianceEngine, Settings(), registry, calendar)
     )
     for symbol in ("TQQQ", "SH", "UNKNOWN"):
-        row = _returned_or_assert(
-            "check", bind_call(check, sample, proposal_changes={"symbol": symbol})
-        )["CMP-07"]
+        row = _rule_row(
+            _returned_or_assert(
+                "check", bind_call(check, sample, proposal_changes={"symbol": symbol})
+            ),
+            "CMP-07",
+        )
         assert not row.passed and row.severity == Severity.BLOCK
 
 
@@ -1021,14 +1087,16 @@ def test_R_02_calendar_provider_fault_is_block_for_entry_warning_for_exit(
         raise RuntimeError("calendar failed")
 
     monkeypatch.setattr(engine.calendar, "is_session", broken)
-    assert not _returned_or_assert("check", bind_call(check, engine))["CMP-05"].passed
+    assert not _rule_row(_returned_or_assert("check", bind_call(check, engine)), "CMP-05").passed
     assert (
-        _returned_or_assert("check", bind_call(check, engine))["CMP-05"].severity == Severity.BLOCK
+        _rule_row(_returned_or_assert("check", bind_call(check, engine)), "CMP-05").severity
+        == Severity.BLOCK
     )
     assert (
-        _returned_or_assert("check", bind_call(check, engine, selling=True, lots=(lot(),)))[
-            "CMP-05"
-        ].severity
+        _rule_row(
+            _returned_or_assert("check", bind_call(check, engine, selling=True, lots=(lot(),))),
+            "CMP-05",
+        ).severity
         == Severity.WARN
     )
 
@@ -1120,7 +1188,7 @@ def test_R_09_CMP_02_only_held_exit_with_incomplete_lots_is_warning_only(
             check, engine, selling=True, lots=lots, state_changes=states, proposal_changes=changes
         ),
     )
-    assert not results["CMP-02"].passed
+    assert not _rule_row(results, "CMP-02").passed
     expected = Severity.WARN if fault == "missing_lots" else Severity.BLOCK
     assert all(row.severity == expected for row in results.values())
 
@@ -1138,7 +1206,7 @@ def test_CMP_02_fifo_sale_stops_before_unselected_lot(engine: ComplianceEngine) 
             history=(trade(3, days=-1, qty=1),),
         ),
     )
-    assert results["CMP-02"].observed == "10"
+    assert _rule_row(results, "CMP-02").observed == "10"
 
 
 @pytest.mark.parametrize("equity", ["2000", "5000", "25000", "100000"])
@@ -1159,8 +1227,8 @@ def test_CMP_03_CMP_04_cash_cent_boundary_at_each_equity(
         ),
     )
     expected = Decimal(cash) >= Decimal(100)
-    assert rows["CMP-03"].passed is expected
-    assert rows["CMP-04"].passed is expected
+    assert _rule_row(rows, "CMP-03").passed is expected
+    assert _rule_row(rows, "CMP-04").passed is expected
 
 
 @pytest.mark.parametrize("fault", ["config", "calendar", "registry", "restricted", "telegram"])
@@ -1207,7 +1275,7 @@ def test_R_02_compliance_constructor_accepts_configured_telegram_and_copies_rest
     )
     blocked.clear()
     assert copied.config.telegram_allowed_user_ids == (42,)
-    assert not _returned_or_assert("check", bind_call(check, copied))["CMP-07"].passed
+    assert not _rule_row(_returned_or_assert("check", bind_call(check, copied)), "CMP-07").passed
 
 
 def test_CMP_01_CMP_07_normal_failures_do_not_request_halt(
@@ -1441,15 +1509,18 @@ def test_CMP_05_multiple_opening_orders_and_partial_closes_are_counted_conservat
     started = NOW - timedelta(hours=2)
     records = tuple(trade(i + 1, ts=started + timedelta(minutes=i), qty=1) for i in range(3))
     records += (trade(5, side=Side.SELL, ts=NOW - timedelta(minutes=1), qty=3),)
-    row = _returned_or_assert(
-        "check",
-        bind_call(
-            check,
-            configured,
-            history=records,
-            state_changes={"account_type": AccountType.MARGIN, "equity": Decimal("24999.99")},
+    row = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check,
+                configured,
+                history=records,
+                state_changes={"account_type": AccountType.MARGIN, "equity": Decimal("24999.99")},
+            ),
         ),
-    )["CMP-05"]
+        "CMP-05",
+    )
     assert not row.passed and row.severity == Severity.BLOCK
     assert "completed=3" in row.observed
     partial = (
@@ -1459,9 +1530,9 @@ def test_CMP_05_multiple_opening_orders_and_partial_closes_are_counted_conservat
     )
     assert (
         "completed=1"
-        in _returned_or_assert("check", bind_call(check, configured, history=partial))[
-            "CMP-05"
-        ].observed
+        in _rule_row(
+            _returned_or_assert("check", bind_call(check, configured, history=partial)), "CMP-05"
+        ).observed
     )
 
 
@@ -1666,9 +1737,9 @@ def test_CMP_05_equal_execution_times_are_conservatively_ordered(engine: Complia
     )
     assert (
         "completed=3"
-        in _returned_or_assert("check", bind_call(check, engine, history=records))[
-            "CMP-05"
-        ].observed
+        in _rule_row(
+            _returned_or_assert("check", bind_call(check, engine, history=records)), "CMP-05"
+        ).observed
     )
 
 
@@ -1683,16 +1754,16 @@ def test_CMP_05_unknown_broker_share_allocation_counts_max_plausible_opening_ord
     )
     assert (
         "completed=2"
-        in _returned_or_assert("check", bind_call(check, engine, history=records))[
-            "CMP-05"
-        ].observed
+        in _rule_row(
+            _returned_or_assert("check", bind_call(check, engine, history=records)), "CMP-05"
+        ).observed
     )
     limited = (*records[:2], records[2].model_copy(update={"qty": 1}))
     assert (
         "completed=1"
-        in _returned_or_assert("check", bind_call(check, engine, history=limited))[
-            "CMP-05"
-        ].observed
+        in _rule_row(
+            _returned_or_assert("check", bind_call(check, engine, history=limited)), "CMP-05"
+        ).observed
     )
 
 
@@ -1822,9 +1893,15 @@ def test_CMP_02_ownership_and_acquisition_faults_keep_exact_integrity_messages(
             current = current.model_copy(update={"qty": 2})
         history = (original,)
         lots = (current,)
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         engine._validate_inputs(order, book, lots, history, accounts, NOW)
-    assert type(refused.value) is DataIntegrityError and str(refused.value) == message
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError and str(refused_error) == message
     result = _returned_or_assert(
         "assess", bind_call(engine.assess, order, book, lots, history, accounts, NOW, flags=FLAGS)
     )
@@ -1930,7 +2007,7 @@ def test_CMP_02_fifo_sale_ignores_other_inventory_and_keeps_retirement_loss_audi
         for a in ACCOUNTS
     )
     history = (trade(10, account="other", qty=2, days=-1),)
-    selected = engine._sale_lots(order, book, lots)
+    selected = _returned_or_assert("_sale_lots", bind_call(engine._sale_lots, order, book, lots))
     assert [(row.lot_id, qty) for row, qty in selected] == [(uid(1), 1), (uid(2), 1)]
     result = _returned_or_assert(
         "assess", bind_call(engine.assess, order, book, lots, history, accounts, NOW, flags=FLAGS)
@@ -2048,8 +2125,8 @@ def test_CMP_01_and_02_exit_with_no_loss_retains_the_exact_not_applicable_audit(
         "check",
         bind_call(check, engine, selling=True, lots=(lot(basis="90", funding=date(2026, 10, 1)),)),
     )
-    forward = results["CMP-01"]
-    backward = results["CMP-02"]
+    forward = _rule_row(results, "CMP-01")
+    backward = _rule_row(results, "CMP-02")
     assert (forward.passed, forward.severity, forward.observed, forward.limit, forward.message) == (
         True,
         Severity.WARN,
@@ -2136,9 +2213,15 @@ def test_CMP_03_exit_requires_fresh_owned_unreserved_shares_with_exact_refusal(
                 )
             }
         )
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         engine._validate_common(order, book, NOW)
-    assert type(refused.value) is DataIntegrityError and str(refused.value) == message
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError and str(refused_error) == message
     assessed = _returned_or_assert(
         "assess", bind_call(engine.assess, order, book, (lot(),), (), ACCOUNTS, NOW, flags=FLAGS)
     )
@@ -2178,10 +2261,16 @@ def test_CMP_02_duplicate_account_identifiers_keep_exact_integrity_error(
     engine: ComplianceEngine,
 ) -> None:
     accounts = (*ACCOUNTS, ACCOUNTS[0])
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         engine._accounts(accounts)
-    assert type(refused.value) is DataIntegrityError
-    assert str(refused.value) == "Tax account identifiers must be unique"
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError
+    assert str(refused_error) == "Tax account identifiers must be unique"
     result = _returned_or_assert(
         "assess",
         bind_call(engine.assess, proposal(), snapshot(), (), (), accounts, NOW, flags=FLAGS),
@@ -2194,9 +2283,12 @@ def test_CMP_02_duplicate_account_identifiers_keep_exact_integrity_error(
 def test_CMP_03_margin_account_has_exact_not_applicable_cash_settlement_audit(
     engine: ComplianceEngine,
 ) -> None:
-    row = _returned_or_assert(
-        "check", bind_call(check, engine, state_changes={"account_type": AccountType.MARGIN})
-    )["CMP-03"]
+    row = _rule_row(
+        _returned_or_assert(
+            "check", bind_call(check, engine, state_changes={"account_type": AccountType.MARGIN})
+        ),
+        "CMP-03",
+    )
     assert (row.passed, row.severity, row.observed, row.limit, row.message) == (
         True,
         Severity.BLOCK,
@@ -2226,7 +2318,7 @@ def test_CMP_03_all_unsettled_lot_slices_are_reported_not_only_the_last(
             },
         ),
     )
-    row = result["CMP-03"]
+    row = _rule_row(result, "CMP-03")
     assert (row.passed, row.severity, row.observed, row.limit, row.message) == (
         False,
         Severity.WARN,
@@ -2237,9 +2329,10 @@ def test_CMP_03_all_unsettled_lot_slices_are_reported_not_only_the_last(
 
 
 def test_CMP_04_exit_cannot_be_reported_as_new_borrowing(engine: ComplianceEngine) -> None:
-    row = _returned_or_assert("check", bind_call(check, engine, selling=True, lots=(lot(),)))[
-        "CMP-04"
-    ]
+    row = _rule_row(
+        _returned_or_assert("check", bind_call(check, engine, selling=True, lots=(lot(),))),
+        "CMP-04",
+    )
     assert (row.passed, row.severity, row.observed, row.limit, row.message) == (
         True,
         Severity.WARN,
@@ -2264,15 +2357,18 @@ def test_CMP_05_same_day_buy_keeps_exact_default_warning_or_legacy_veto(
             calendar,
         ),
     )
-    row = _returned_or_assert(
-        "check",
-        bind_call(
-            check,
-            guarded,
-            history=legacy_history(),
-            state_changes={"account_type": AccountType.MARGIN, "equity": Decimal("24999.99")},
+    row = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check,
+                guarded,
+                history=legacy_history(),
+                state_changes={"account_type": AccountType.MARGIN, "equity": Decimal("24999.99")},
+            ),
         ),
-    )["CMP-05"]
+        "CMP-05",
+    )
     assert not row.passed and row.severity == (Severity.BLOCK if legacy else Severity.WARN)
     assert row.message == (
         "Legacy same-day guard would block an addition" if legacy else "Same-day round-trip warning"
@@ -2371,10 +2467,16 @@ def test_CMP_02_fifo_cannot_allocate_a_sale_beyond_proved_inventory(
         }
     )
     book = snapshot(positions=positions)
-    with pytest.raises(DataIntegrityError) as refused:
+    refused_error: Exception | None = None
+    try:
         engine._sale_lots(order, book, (lot(),))
-    assert type(refused.value) is DataIntegrityError
-    assert str(refused.value) == "Sale lots do not reconcile to held whole shares"
+    except Exception as caught:
+        refused_error = caught
+    assert isinstance(refused_error, DataIntegrityError), (
+        f"expected DataIntegrityError, raised {type(refused_error).__name__}: {refused_error}"
+    )
+    assert type(refused_error) is DataIntegrityError
+    assert str(refused_error) == "Sale lots do not reconcile to held whole shares"
     assessed = _returned_or_assert(
         "assess", bind_call(engine.assess, order, book, (lot(),), (), ACCOUNTS, NOW, flags=FLAGS)
     )
@@ -2391,7 +2493,9 @@ def test_CMP_03_no_pending_buy_reserves_an_exact_decimal_zero(
         if sell_only
         else ()
     )
-    amount = engine._pending(snapshot(open_orders=orders))
+    amount = _returned_or_assert(
+        "_pending", bind_call(engine._pending, snapshot(open_orders=orders))
+    )
     assert type(amount) is Decimal and amount == Decimal(0)
 
 
@@ -2437,7 +2541,10 @@ def test_CMP_04_positive_fractional_equity_is_not_an_unverifiable_account(
     book = snapshot(
         cash=Decimal("0.5"), settled_cash=Decimal("0.5"), equity=Decimal("0.5"), positions={}
     )
-    engine._validate_inputs(proposal(), book, (), (), ACCOUNTS, NOW)
+    _returned_or_assert(
+        "_validate_inputs",
+        bind_call(engine._validate_inputs, proposal(), book, (), (), ACCOUNTS, NOW),
+    )
     result = _returned_or_assert(
         "assess", bind_call(engine.assess, proposal(), book, (), (), ACCOUNTS, NOW, flags=FLAGS)
     )
@@ -2449,7 +2556,10 @@ def test_CMP_02_execution_at_the_assessment_instant_is_not_a_future_fill(
     engine: ComplianceEngine,
 ) -> None:
     history = (trade(1, ts=NOW, qty=1),)
-    engine._validate_inputs(proposal(), snapshot(), (), history, ACCOUNTS, NOW)
+    _returned_or_assert(
+        "_validate_inputs",
+        bind_call(engine._validate_inputs, proposal(), snapshot(), (), history, ACCOUNTS, NOW),
+    )
     result = _returned_or_assert(
         "assess",
         bind_call(engine.assess, proposal(), snapshot(), (), history, ACCOUNTS, NOW, flags=FLAGS),
@@ -2461,12 +2571,15 @@ def test_CMP_02_execution_at_the_assessment_instant_is_not_a_future_fill(
 def test_CMP_01_one_dollar_forward_loss_still_blocks_with_exact_audit(
     engine: ComplianceEngine,
 ) -> None:
-    row = _returned_or_assert(
-        "check",
-        bind_call(
-            check, engine, history=(trade(1, side=Side.SELL, qty=1, loss="1", account="other"),)
+    row = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(
+                check, engine, history=(trade(1, side=Side.SELL, qty=1, loss="1", account="other"),)
+            ),
         ),
-    )["CMP-01"]
+        "CMP-01",
+    )
     assert not row.passed and row.severity == Severity.BLOCK
     assert Decimal(row.observed) == Decimal(1) and row.limit == "0"
     assert row.message == "Forward wash-sale matched loss shares"
@@ -2480,7 +2593,7 @@ def test_CMP_01_warn_policy_does_not_reclassify_a_buy_with_no_wash_loss(
         "ComplianceEngine",
         bind_call(ComplianceEngine, Settings(wash_sale_mode="WARN"), engine.registry, calendar),
     )
-    row = _returned_or_assert("check", bind_call(check, warning))["CMP-01"]
+    row = _rule_row(_returned_or_assert("check", bind_call(check, warning)), "CMP-01")
     assert (
         row.passed and row.severity == Severity.BLOCK and row.observed == "0" and row.limit == "0"
     )
@@ -2488,9 +2601,13 @@ def test_CMP_01_warn_policy_does_not_reclassify_a_buy_with_no_wash_loss(
 
 
 def test_CMP_05_two_buys_are_not_opposite_sides_of_a_round_trip(engine: ComplianceEngine) -> None:
-    row = _returned_or_assert(
-        "check", bind_call(check, engine, history=(trade(1, ts=NOW - timedelta(minutes=1), qty=1),))
-    )["CMP-05"]
+    row = _rule_row(
+        _returned_or_assert(
+            "check",
+            bind_call(check, engine, history=(trade(1, ts=NOW - timedelta(minutes=1), qty=1),)),
+        ),
+        "CMP-05",
+    )
     assert row.passed and row.severity == Severity.WARN
     assert row.observed == "same_day=False;completed=0;equity=10000"
     assert row.message == "No same-day round trip"
@@ -2570,10 +2687,37 @@ def test_CMP_02_lot_acquired_at_the_assessment_instant_is_not_future_inventory(
     engine: ComplianceEngine,
 ) -> None:
     lots = (lot(days=0),)
-    engine._validate_inputs(proposal(), snapshot(), lots, (), ACCOUNTS, NOW)
+    _returned_or_assert(
+        "_validate_inputs",
+        bind_call(engine._validate_inputs, proposal(), snapshot(), lots, (), ACCOUNTS, NOW),
+    )
     result = _returned_or_assert(
         "assess",
         bind_call(engine.assess, proposal(), snapshot(), lots, (), ACCOUNTS, NOW, flags=FLAGS),
     )
     assert result.recommended_state == SystemState.RUNNING
     assert result.results[0].passed and result.results[1].passed
+
+
+@pytest.mark.parametrize(
+    ("instant", "expected"),
+    [
+        # 00:30 in New York is still the previous calendar day in US Central time.
+        (datetime(2026, 10, 2, 4, 30, tzinfo=UTC), date(2026, 10, 2)),
+        (datetime(2026, 1, 15, 5, 30, tzinfo=UTC), date(2026, 1, 15)),
+        (datetime(2026, 10, 2, 3, 59, tzinfo=UTC), date(2026, 10, 1)),
+    ],
+)
+def test_R_05_exchange_day_uses_new_york_date_not_the_host_local_date(
+    instant: datetime, expected: date
+) -> None:
+    from backend.risk import compliance
+
+    day: date | None = None
+    day_error: Exception | None = None
+    try:
+        day = compliance._day(instant)
+    except Exception as caught:
+        day_error = caught
+    assert day_error is None, f"_day raised {type(day_error).__name__}: {day_error}"
+    assert day == expected, f"_day({instant.isoformat()}) returned {day}, expected {expected}"
