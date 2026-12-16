@@ -1,5 +1,5 @@
 # Project V progress
-Last updated: December 15, 2026 - owner update for the local mutation-test work of Blocks 49 to 62
+Last updated: December 16, 2026 - owner update for the local mutation-test work of Blocks 49 to 67
 ## Where things stand
 Research, tickets, paper auto, account/tax reports and fake drills pass offline checks.
 Local mutation-test work, Blocks 49 to 53 (not pushed yet): approval click handler
@@ -7,7 +7,7 @@ caught by tests in 118 of 130 cases (Blocks 49, 50, 51, 52 caught 24, 84, 9, 1).
 Both cancellation checks that timed out in CI now fail in about 35 seconds.
 Groups that hit the time limit: survivors reran every selected test; two checks hung.
 Blocks 54 and 55: the cancellation sleep check was made repeatable and two more entry checks now fail by assertion.
-Blocks 57 to 62 (not pushed yet): risk-controls crash kills now fail by assertion; 224/224 targeted.
+Blocks 57 to 67 (not pushed yet): risk-controls 224/224; tax lots, accounting, reports 259, 295, 361 = 915/915 crash kills now fail by assertion (b59026b3, 3a756ec0, 1982e193); 33 survivors stay counted.
 Safety defaults unchanged: manual mode, paper trading, live trading off, no money movement.
 Validation, split exits and readiness reporting pass offline checks.
 Readiness stays NOT YET: real evidence and drift are UNVERIFIED.
