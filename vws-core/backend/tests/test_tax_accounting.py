@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from backend.core.errors import DataIntegrityError
-from backend.domain.compliance_models import TaxStatus
+from backend.domain.compliance_models import TaxLot, TaxStatus
 from backend.domain.models import Side
 from backend.tax import accounting
 from backend.tax.accounting import anniversary, build_tax_book
@@ -38,6 +38,12 @@ def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
         error = caught
     assert error is None, f"{label} raised {type(error).__name__}: {error}"
     return cast(_T, result)
+
+
+def _first_row(rows: tuple[_T, ...], label: str) -> _T:
+    """Row lookup must fail by assertion when a mutant returns no rows."""
+    assert len(rows) >= 1, f"{label} returned no rows"
+    return rows[0]
 
 
 def account(
@@ -327,6 +333,7 @@ def test_TX_02_compliance_buckets_conserve_micro_basis_and_acquisition_evidence(
         "build_tax_book", bind_call(build_tax_book, (acquired,), (account(),), registry(), "PAPER")
     )
     lots = _returned_or_assert("book.compliance_lots", bind_call(book.compliance_lots))
+    assert all(isinstance(row, TaxLot) for row in lots), "compliance_lots returned a non-lot row"
     assert [(row.qty, row.cost_basis) for row in lots] == [
         (2, Decimal("10.003333")),
         (1, Decimal("10.003334")),
@@ -458,7 +465,8 @@ def test_TX_01_live_accounting_uses_only_live_bound_fills() -> None:
         "build_tax_book", bind_call(build_tax_book, (live,), (account(),), registry(), "LIVE")
     )
     assert book.env == "LIVE" and book.fills == (live,)
-    assert book.lots[0].env == "LIVE" and book.lots[0].basis == Decimal("100")
+    lot = _first_row(book.lots, "book.lots")
+    assert lot.env == "LIVE" and lot.basis == Decimal("100")
 
 
 def test_TX_06_drip_acquisition_remains_identified_in_shared_history() -> None:

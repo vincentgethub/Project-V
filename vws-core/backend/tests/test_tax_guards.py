@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from functools import partial as bind_call
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 from uuid import UUID
 
 import pytest
@@ -56,6 +58,26 @@ from backend.tests.test_ledger import _all_records
 from backend.tests.test_tax_accounting import account, fill
 from backend.tests.test_wash_sales import ACCOUNTS, registry, sale
 
+_T = TypeVar("_T")
+
+
+def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
+    """A tax call that is expected to return must fail by assertion, not by raising."""
+    result: _T | None = None
+    error: Exception | None = None
+    try:
+        result = thunk()
+    except Exception as caught:
+        error = caught
+    assert error is None, f"{label} raised {type(error).__name__}: {error}"
+    return cast(_T, result)
+
+
+def _first_row(rows: tuple[_T, ...], label: str) -> _T:
+    """Row lookup must fail by assertion when a mutant returns no rows."""
+    assert len(rows) >= 1, f"{label} returned no rows"
+    return rows[0]
+
 
 @pytest.mark.parametrize("known_rates", [False, True])
 def test_TX_empty_public_totals_are_exact_decimal_money(known_rates: bool) -> None:
@@ -101,16 +123,20 @@ def test_TX_empty_public_totals_are_exact_decimal_money(known_rates: bool) -> No
 
 @pytest.mark.parametrize("gain", [True, False])
 def test_TX_unwashed_disposal_has_decimal_zero_adjustments(gain: bool) -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-100, qty=1),
-            fill(2, side=Side.SELL, qty=1, price="11.00" if gain else "9.00"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100, qty=1),
+                fill(2, side=Side.SELL, qty=1, price="11.00" if gain else "9.00"),
+            ),
+            (account(),),
+            registry(),
+            "PAPER",
         ),
-        (account(),),
-        registry(),
-        "PAPER",
     )
-    row = book.sales[0]
+    row = _first_row(book.sales, "book.sales")
     assert not book.adjustments
     assert type(row.wash_disallowed) is Decimal
     assert type(row.permanent_disallowed) is Decimal
@@ -188,17 +214,24 @@ def test_TX_reconcile_filters_other_account_and_other_year() -> None:
         fill(5, day=-500),
         fill(6, side=Side.SELL, day=-400),
     )
-    current = build_tax_book(rows, (account(), account("other")), registry(), "PAPER")
+    current = _returned_or_assert(
+        "build_tax_book",
+        bind_call(build_tax_book, rows, (account(), account("other")), registry(), "PAPER"),
+    )
     differences = reconcile(current, (), 2026, "tax")
     assert len(differences) == 1 and differences[0].qty == 5
 
 
 def book() -> TaxBook:
-    return build_tax_book(
-        (fill(1, day=-100), fill(2, side=Side.SELL, qty=5, price="9")),
-        (account(),),
-        registry(),
-        "PAPER",
+    return _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (fill(1, day=-100), fill(2, side=Side.SELL, qty=5, price="9")),
+            (account(),),
+            registry(),
+            "PAPER",
+        ),
     )
 
 
