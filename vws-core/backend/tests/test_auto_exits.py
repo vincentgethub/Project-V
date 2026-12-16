@@ -1,7 +1,9 @@
 """AX-24..31: protected recovery, fixed exits, capped shares and bounded attempts."""
 
+from collections.abc import Awaitable
 from datetime import timedelta
 from decimal import Decimal
+from typing import TypeVar, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -31,6 +33,19 @@ from backend.tests.test_auto_execution import (
 from backend.tests.test_swarm_and_callbacks import Harness, deliver, make_research_harness
 
 harness = make_research_harness
+_T = TypeVar("_T")
+
+
+async def _awaited_or_assert(label: str, pending: Awaitable[_T]) -> _T:
+    """An executor step that is expected to return must fail by assertion, not by raising."""
+    result: _T | None = None
+    error: Exception | None = None
+    try:
+        result = await pending
+    except Exception as caught:
+        error = caught
+    assert error is None, f"{label} raised {type(error).__name__}: {error}"
+    return cast(_T, result)
 
 
 @pytest.mark.asyncio
@@ -54,8 +69,9 @@ async def test_AX_29_completed_broker_cancel_and_repeated_event_keep_bounded_exi
             refresh_quotes(harness)
         else:
             refresh_quotes(harness, suspect=True)
-        await built.monitor()
-        previous = next(row for row in built._instructions() if row.role == "EXIT")
+        await _awaited_or_assert("monitor", built.monitor())
+        previous = next((row for row in built._instructions() if row.role == "EXIT"), None)
+        assert previous is not None, "monitor left no EXIT instruction"
         broker = await built._read_bound(previous)
         assert broker is not None
         await built._cancel_confirmed(previous, broker)
@@ -66,14 +82,14 @@ async def test_AX_29_completed_broker_cancel_and_repeated_event_keep_bounded_exi
             built._cycle_event(cycle, "FAILED")
             assert_paper_shares_protected(harness, client)
             for _ in range(2):
-                await built.monitor()
+                await _awaited_or_assert("monitor", built.monitor())
             assert len(client.posts) == 3
             with Session(harness.state.engine) as session:
                 assert len(exit_cycles(session)) == 2
             assert built._protection_repairs() == () and built.modes.entries_enabled
             assert_paper_shares_protected(harness, client)
         else:
-            await built.monitor()
+            await _awaited_or_assert("monitor", built.monitor())
             assert len(client.posts) == 4
             current = client.orders[client.posts[-1]["client_order_id"]]
             assert current["type"] == "limit" and current["time_in_force"] == "day"
@@ -247,7 +263,7 @@ async def test_EX_03_close_above_ema_keeps_next_session_protection_without_an_ex
         day = built.calendar.add_sessions(harness.clock.now().date(), 1)
         harness.clock.current = built.calendar.session_open(day) + timedelta(minutes=35)
         refresh_quotes(harness)
-        await built.monitor()
+        await _awaited_or_assert("monitor", built.monitor())
         assert len(client.posts) == 1
         assert all(row["status"] == "new" for row in parent["legs"])
         with Session(harness.state.engine) as session:
@@ -793,7 +809,8 @@ async def test_AX_29_closed_session_or_disabled_exits_keep_existing_protection(
     entry = next(row for row in built._instructions() if row.role == "ENTRY")
     if harness.settings.auto_exits:
         harness.clock.current += timedelta(hours=7)
-    assert await built._exit_step(entry, entry.qty) is False
+    stepped = await _awaited_or_assert("_exit_step", built._exit_step(entry, entry.qty))
+    assert stepped is False
     assert len(client.posts) == 1
     assert (
         sum(
@@ -838,7 +855,7 @@ async def test_AX_29_30_SUSPECT_exit_is_limit_capped_and_unblocked(
     elif state in {"PAUSE", "MANUAL"}:
         built.modes.downgrade("PAUSE" if state == "PAUSE" else "MANUAL", actor="fixture owner")
     refresh_quotes(h, suspect=True)
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     assert len(client.posts) == 2
     exit_order = client.posts[-1]
     assert exit_order["side"] == "sell" and exit_order["type"] == "limit"
@@ -915,10 +932,10 @@ async def test_AX_29_pending_exit_within_two_minutes_is_not_repriced(harness: Ha
     await built.enter(alert.proposal_id)
     await fill_entry(harness, client, built)
     refresh_quotes(harness, suspect=True)
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     pending = dict(client.posts[-1])
     assert pending["side"] == "sell" and pending["time_in_force"] == "day"
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     assert len(client.posts) == 2
     assert client.posts[-1] == pending
     assert client.orders[pending["client_order_id"]]["status"] == "new"
@@ -938,7 +955,7 @@ async def test_AX_29_completed_exit_closes_cycle_without_quotes_or_another_sell(
     await built.enter(alert.proposal_id)
     await fill_entry(harness, client, built)
     refresh_quotes(harness, suspect=True)
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     raw = client.orders[client.posts[-1]["client_order_id"]]
     raw["filled_qty"], raw["status"] = raw["qty"], "filled"
     client.positions.clear()
@@ -955,7 +972,7 @@ async def test_AX_29_completed_exit_closes_cycle_without_quotes_or_another_sell(
         )
     )
     harness.source.error = ProviderError("Flat position needs no quote")
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     with Session(harness.state.engine) as session:
         cycles = tuple(
             session.scalars(
@@ -986,18 +1003,18 @@ async def test_AX_29_unfilled_exit_has_three_reprices_then_one_stop_and_no_repea
     await built.enter(alert.proposal_id)
     await fill_entry(h, client, built)
     refresh_quotes(h, suspect=True)
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     for _ in range(4):
         h.clock.current += timedelta(minutes=2)
         refresh_quotes(h, suspect=True)
-        await built.monitor()
+        await _awaited_or_assert("monitor", built.monitor())
     assert len(client.posts) == 6
     assert (
         len([row for row in client.posts if row["side"] == "sell" and row["type"] == "limit"]) == 4
     )
     assert client.posts[-1]["type"] == "stop" and client.posts[-1]["time_in_force"] == "gtc"
     assert len({row["client_order_id"] for row in client.posts}) == 6
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     assert len(client.posts) == 6
     h.state.ledger.verify_chain()
 
@@ -1012,7 +1029,7 @@ async def test_AX_29_partial_exit_reprices_only_remaining_broker_shares(harness:
     await built.enter(alert.proposal_id)
     parent, _ = await fill_entry(h, client, built)
     refresh_quotes(h, suspect=True)
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     raw = client.orders[client.posts[-1]["client_order_id"]]
     raw["filled_qty"], raw["status"] = "1", "partially_filled"
     client.positions[0]["qty"] = str(int(parent["qty"]) - 1)
@@ -1030,7 +1047,7 @@ async def test_AX_29_partial_exit_reprices_only_remaining_broker_shares(harness:
     )
     h.clock.current += timedelta(minutes=2)
     refresh_quotes(h, suspect=True)
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     assert len(client.posts) == 3
     assert client.posts[-1]["qty"] == client.positions[0]["qty"]
     h.state.ledger.verify_chain()
