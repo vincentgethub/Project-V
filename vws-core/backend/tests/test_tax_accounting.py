@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, Rounded, localcontext
-from typing import cast
+from functools import partial as bind_call
+from typing import TypeVar, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -21,6 +23,21 @@ from backend.tests.test_wash_sales import ACCOUNTS, buy, exact_tax_error, regist
 from backend.tests.test_wash_sales import sale as loss_sale
 
 NOW = datetime(2026, 10, 2, 16, tzinfo=UTC)
+
+
+_T = TypeVar("_T")
+
+
+def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
+    """A tax call that is expected to return must fail by assertion, not by raising."""
+    result: _T | None = None
+    error: Exception | None = None
+    try:
+        result = thunk()
+    except Exception as caught:
+        error = caught
+    assert error is None, f"{label} raised {type(error).__name__}: {error}"
+    return cast(_T, result)
 
 
 def account(
@@ -63,11 +80,19 @@ def fill(
 
 
 def test_empty_income_and_anniversary() -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     assert not book.sales and not book.lots and len(book.sha256) == 64
-    assert anniversary(date(2024, 2, 29)) == date(2025, 2, 28)
-    assert anniversary(date(2026, 2, 28)) == date(2027, 2, 28)
-    assert anniversary(date(2026, 10, 2)) == date(2027, 10, 2)
+    assert _returned_or_assert("anniversary", bind_call(anniversary, date(2024, 2, 29))) == date(
+        2025, 2, 28
+    )
+    assert _returned_or_assert("anniversary", bind_call(anniversary, date(2026, 2, 28))) == date(
+        2027, 2, 28
+    )
+    assert _returned_or_assert("anniversary", bind_call(anniversary, date(2026, 10, 2))) == date(
+        2027, 10, 2
+    )
     income = TaxIncome(
         activity_id="div",
         account_id="tax",
@@ -80,14 +105,18 @@ def test_empty_income_and_anniversary() -> None:
 
 
 def test_fifo_fees_and_partial_basis_conserve() -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-100, qty=3, fees="0.01"),
-            fill(2, side=Side.SELL, qty=2, price="12.00", fees="0.02"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100, qty=3, fees="0.01"),
+                fill(2, side=Side.SELL, qty=2, price="12.00", fees="0.02"),
+            ),
+            (account(),),
+            registry(),
+            "PAPER",
         ),
-        (account(),),
-        registry(),
-        "PAPER",
     )
     sale = book.sales[0]
     assert (sale.proceeds, sale.basis, sale.economic_gain) == (
@@ -98,39 +127,55 @@ def test_fifo_fees_and_partial_basis_conserve() -> None:
     assert book.lots[0].basis == Decimal("10.003334")
     assert sale.basis + book.lots[0].basis == Decimal("30.01")
     assert (
-        sum((row.cost_basis * row.qty for row in book.compliance_lots()), Decimal(0))
+        sum(
+            (
+                row.cost_basis * row.qty
+                for row in _returned_or_assert(
+                    "book.compliance_lots", bind_call(book.compliance_lots)
+                )
+            ),
+            Decimal(0),
+        )
         == book.lots[0].basis
     )
 
 
 @pytest.mark.parametrize("compressed,expected", [(True, "150"), (False, "100")])
 def test_same_day_weighted_average_or_fifo(compressed: bool, expected: str) -> None:
-    book = build_tax_book(
-        (
-            fill(1),
-            fill(2, minutes=1, price="20.00"),
-            fill(3, side=Side.SELL, minutes=2, price="25.00"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1),
+                fill(2, minutes=1, price="20.00"),
+                fill(3, side=Side.SELL, minutes=2, price="25.00"),
+            ),
+            (account(compressed=compressed),),
+            registry(),
+            "PAPER",
         ),
-        (account(compressed=compressed),),
-        registry(),
-        "PAPER",
     )
     assert sum((row.basis for row in book.sales), Decimal(0)) == Decimal(expected)
     assert sum((row.basis for row in book.lots), Decimal(0)) == Decimal(300) - Decimal(expected)
 
 
 def test_compressed_prior_day_fifo_and_intraday_roundtrip() -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-1, qty=5),
-            fill(2, price="20.00"),
-            fill(3, minutes=1, price="30.00"),
-            fill(4, side=Side.SELL, minutes=2, qty=15, price="40.00"),
-            fill(5, minutes=3, qty=10, price="35.00"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-1, qty=5),
+                fill(2, price="20.00"),
+                fill(3, minutes=1, price="30.00"),
+                fill(4, side=Side.SELL, minutes=2, qty=15, price="40.00"),
+                fill(5, minutes=3, qty=10, price="35.00"),
+            ),
+            (account(compressed=True),),
+            registry(),
+            "PAPER",
         ),
-        (account(compressed=True),),
-        registry(),
-        "PAPER",
     )
     assert sum((row.basis for row in book.sales), Decimal(0)) == Decimal("300")
     assert sum((row.basis for row in book.lots), Decimal(0)) == Decimal("600")
@@ -139,26 +184,34 @@ def test_compressed_prior_day_fifo_and_intraday_roundtrip() -> None:
 
 @pytest.mark.parametrize("days,term", [(365, "ST"), (366, "LT")])
 def test_anniversary_is_strict(days: int, term: str) -> None:
-    book = build_tax_book(
-        (fill(1, day=-days), fill(2, side=Side.SELL, price="11.00")),
-        (account(),),
-        registry(),
-        "PAPER",
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (fill(1, day=-days), fill(2, side=Side.SELL, price="11.00")),
+            (account(),),
+            registry(),
+            "PAPER",
+        ),
     )
     assert book.sales[0].term == term
 
 
 @pytest.mark.parametrize("day,matched", [(30, 4), (31, 0)])
 def test_proportional_rebuy_and_inclusive_window(day: int, matched: int) -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-100),
-            fill(2, side=Side.SELL, price="9.00"),
-            fill(3, day=day, qty=4, price="8.00"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100),
+                fill(2, side=Side.SELL, price="9.00"),
+                fill(3, day=day, qty=4, price="8.00"),
+            ),
+            (account(),),
+            registry(),
+            "PAPER",
         ),
-        (account(),),
-        registry(),
-        "PAPER",
     )
     assert sum((row.wash_disallowed for row in book.sales), Decimal(0)) == Decimal(matched)
     assert sum((row.basis for row in book.lots), Decimal(0)) == Decimal(32 + matched)
@@ -169,17 +222,21 @@ def test_proportional_rebuy_and_inclusive_window(day: int, matched: int) -> None
 
 
 def test_wash_chain_carries_adjusted_basis_forward() -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-100),
-            fill(2, side=Side.SELL, price="9.00"),
-            fill(3, day=1, price="8.00"),
-            fill(4, side=Side.SELL, day=2, price="7.00"),
-            fill(5, day=3, price="6.00"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100),
+                fill(2, side=Side.SELL, price="9.00"),
+                fill(3, day=1, price="8.00"),
+                fill(4, side=Side.SELL, day=2, price="7.00"),
+                fill(5, day=3, price="6.00"),
+            ),
+            (account(),),
+            registry(),
+            "PAPER",
         ),
-        (account(),),
-        registry(),
-        "PAPER",
     )
     assert [row.economic_gain for row in book.sales] == [Decimal(-10), Decimal(-20)]
     assert [row.wash_disallowed for row in book.sales] == [Decimal(10), Decimal(20)]
@@ -189,15 +246,19 @@ def test_wash_chain_carries_adjusted_basis_forward() -> None:
 
 @pytest.mark.parametrize("status", [TaxStatus.IRA, TaxStatus.ROTH])
 def test_ira_rebuy_is_permanent_without_basis_addition(status: TaxStatus) -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-100),
-            fill(2, side=Side.SELL, price="9.00"),
-            fill(3, day=1, owner="ira", price="8.00"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100),
+                fill(2, side=Side.SELL, price="9.00"),
+                fill(3, day=1, owner="ira", price="8.00"),
+            ),
+            (account(), account("ira", status=status)),
+            registry(),
+            "PAPER",
         ),
-        (account(), account("ira", status=status)),
-        registry(),
-        "PAPER",
     )
     assert book.sales[0].permanent_disallowed == Decimal(10)
     assert book.lots[0].basis == Decimal(80) and book.lots[0].wash_basis == 0
@@ -205,26 +266,34 @@ def test_ira_rebuy_is_permanent_without_basis_addition(status: TaxStatus) -> Non
 
 
 def test_disposed_sibling_slices_cannot_be_replacements() -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-5, price="12.00"),
-            fill(2, day=-4, price="11.00"),
-            fill(3, side=Side.SELL, qty=20, price="9.00"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-5, price="12.00"),
+                fill(2, day=-4, price="11.00"),
+                fill(3, side=Side.SELL, qty=20, price="9.00"),
+            ),
+            (account(),),
+            registry(),
+            "PAPER",
         ),
-        (account(),),
-        registry(),
-        "PAPER",
     )
     assert len(book.sales) == 2 and not book.adjustments and not book.lots
     assert sum((row.economic_gain for row in book.sales), Decimal(0)) == Decimal(-50)
 
 
 def test_retained_partial_purchase_washes_only_retained_shares() -> None:
-    book = build_tax_book(
-        (fill(1, day=-5, qty=10), fill(2, side=Side.SELL, qty=4, price="9.00")),
-        (account(),),
-        registry(),
-        "PAPER",
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (fill(1, day=-5, qty=10), fill(2, side=Side.SELL, qty=4, price="9.00")),
+            (account(),),
+            registry(),
+            "PAPER",
+        ),
     )
     assert sum((row.wash_disallowed for row in book.sales), Decimal(0)) == Decimal(4)
     assert sum((row.basis for row in book.lots), Decimal(0)) == Decimal(64)
@@ -247,13 +316,17 @@ def test_unverifiable_inventory_refuses(rows: tuple[TaxFill, ...]) -> None:
 
 
 def test_TX_04_february_nonleap_anniversary_preserves_day() -> None:
-    assert anniversary(date(2025, 2, 12)) == date(2026, 2, 12)
+    assert _returned_or_assert("anniversary", bind_call(anniversary, date(2025, 2, 12))) == date(
+        2026, 2, 12
+    )
 
 
 def test_TX_02_compliance_buckets_conserve_micro_basis_and_acquisition_evidence() -> None:
     acquired = fill(1, qty=3, fees="0.01")
-    book = build_tax_book((acquired,), (account(),), registry(), "PAPER")
-    lots = book.compliance_lots()
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (acquired,), (account(),), registry(), "PAPER")
+    )
+    lots = _returned_or_assert("book.compliance_lots", bind_call(book.compliance_lots))
     assert [(row.qty, row.cost_basis) for row in lots] == [
         (2, Decimal("10.003333")),
         (1, Decimal("10.003334")),
@@ -263,7 +336,7 @@ def test_TX_02_compliance_buckets_conserve_micro_basis_and_acquisition_evidence(
     assert all(row.acquisition_trade_id == acquired.fill_id for row in lots)
     assert all(row.holding_period_start == acquired.ts for row in lots)
     assert len({row.lot_id for row in lots}) == 2
-    assert book.compliance_lots() == lots
+    assert _returned_or_assert("book.compliance_lots", bind_call(book.compliance_lots)) == lots
     # Published acquisition references remain stable when the same ledger is replayed.
     assert [str(row.lot_id) for row in lots] == [
         "b7b071c4-6a01-5205-a50f-6fccd425b18a",
@@ -273,28 +346,36 @@ def test_TX_02_compliance_buckets_conserve_micro_basis_and_acquisition_evidence(
 
 def test_TX_05_compliance_lots_preserve_tacked_period_and_original_acquisition() -> None:
     replacement = fill(3, day=1, qty=3, price="8")
-    book = build_tax_book(
-        (fill(1, day=-100, qty=3), fill(2, side=Side.SELL, qty=3, price="9"), replacement),
-        (account(),),
-        registry(),
-        "PAPER",
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (fill(1, day=-100, qty=3), fill(2, side=Side.SELL, qty=3, price="9"), replacement),
+            (account(),),
+            registry(),
+            "PAPER",
+        ),
     )
-    lots = book.compliance_lots()
+    lots = _returned_or_assert("book.compliance_lots", bind_call(book.compliance_lots))
     assert sum((row.qty * row.cost_basis for row in lots), Decimal(0)) == Decimal("27")
     assert all(row.acquisition_trade_id == replacement.fill_id for row in lots)
     assert all(row.holding_period_start == replacement.ts - timedelta(days=100) for row in lots)
 
 
 def test_TX_03_sell_fees_are_allocated_once_across_multiple_original_lots() -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-100, qty=1),
-            fill(2, day=-90, qty=2, price="12"),
-            fill(3, side=Side.SELL, qty=3, price="15", fees="0.01"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100, qty=1),
+                fill(2, day=-90, qty=2, price="12"),
+                fill(3, side=Side.SELL, qty=3, price="15", fees="0.01"),
+            ),
+            (account(),),
+            registry(),
+            "PAPER",
         ),
-        (account(),),
-        registry(),
-        "PAPER",
     )
     assert [row.proceeds for row in book.sales] == [Decimal("14.996667"), Decimal("29.993333")]
     assert [row.basis for row in book.sales] == [Decimal("10"), Decimal("24")]
@@ -306,17 +387,21 @@ def test_TX_03_sell_fees_are_allocated_once_across_multiple_original_lots() -> N
 
 
 def test_TX_05_partial_disposals_conserve_remaining_wash_basis() -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-100, qty=4),
-            fill(2, side=Side.SELL, qty=4, price="9"),
-            fill(3, day=1, qty=4, price="8"),
-            fill(4, side=Side.SELL, day=2, qty=1, price="10"),
-            fill(5, side=Side.SELL, day=3, qty=1, price="10"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100, qty=4),
+                fill(2, side=Side.SELL, qty=4, price="9"),
+                fill(3, day=1, qty=4, price="8"),
+                fill(4, side=Side.SELL, day=2, qty=1, price="10"),
+                fill(5, side=Side.SELL, day=3, qty=1, price="10"),
+            ),
+            (account(),),
+            registry(),
+            "PAPER",
         ),
-        (account(),),
-        registry(),
-        "PAPER",
     )
     assert [row.basis for row in book.sales] == [Decimal("40"), Decimal("9"), Decimal("9")]
     assert [row.wash_basis for row in book.sales] == [Decimal(0), Decimal(1), Decimal(1)]
@@ -331,14 +416,20 @@ def test_TX_05_wash_amount_is_invariant_to_replacement_share_segmentation() -> N
         fill(2, side=Side.SELL, qty=3, price="10"),
         fill(3, day=1, qty=3, price="8"),
     )
-    book = build_tax_book(rows, (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, rows, (account(),), registry(), "PAPER")
+    )
     allocation = (book.adjustments[0], ((0, 3),))
-    sales, lots, _ = accounting._rebuild(
-        rows,
-        {"tax": account()},
-        (allocation,),
-        book.history,
-        {rows[0].fill_id: {0, 3}, rows[2].fill_id: {0, 1, 3}},
+    sales, lots, _ = _returned_or_assert(
+        "accounting._rebuild",
+        bind_call(
+            accounting._rebuild,
+            rows,
+            {"tax": account()},
+            (allocation,),
+            book.history,
+            {rows[0].fill_id: {0, 3}, rows[2].fill_id: {0, 1, 3}},
+        ),
     )
     assert [row.basis for row in lots] == [Decimal("8.01"), Decimal("16.02")]
     assert sum((row.wash_basis for row in lots), Decimal(0)) == Decimal("0.03")
@@ -347,11 +438,15 @@ def test_TX_05_wash_amount_is_invariant_to_replacement_share_segmentation() -> N
 
 
 def test_TX_02_compressed_open_lots_conserve_uneven_pool_rounding() -> None:
-    book = build_tax_book(
-        (fill(1, qty=1, fees="0.01"), fill(2, qty=2, minutes=1)),
-        (account(compressed=True),),
-        registry(),
-        "PAPER",
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (fill(1, qty=1, fees="0.01"), fill(2, qty=2, minutes=1)),
+            (account(compressed=True),),
+            registry(),
+            "PAPER",
+        ),
     )
     assert [row.basis for row in book.lots] == [Decimal("10.003333"), Decimal("20.006667")]
     assert sum((row.basis for row in book.lots), Decimal(0)) == Decimal("30.01")
@@ -359,23 +454,35 @@ def test_TX_02_compressed_open_lots_conserve_uneven_pool_rounding() -> None:
 
 def test_TX_01_live_accounting_uses_only_live_bound_fills() -> None:
     live = fill(1).model_copy(update={"env": "LIVE"})
-    book = build_tax_book((live,), (account(),), registry(), "LIVE")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (live,), (account(),), registry(), "LIVE")
+    )
     assert book.env == "LIVE" and book.fills == (live,)
     assert book.lots[0].env == "LIVE" and book.lots[0].basis == Decimal("100")
 
 
 def test_TX_06_drip_acquisition_remains_identified_in_shared_history() -> None:
     drip = fill(1).model_copy(update={"is_drip": True})
-    book = build_tax_book((drip,), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (drip,), (account(),), registry(), "PAPER")
+    )
     assert book.history[0].is_drip and book.history[0].trade_id == drip.fill_id
 
 
 def test_TX_05_simultaneous_cross_account_rebuy_has_available_replacement_shares() -> None:
-    book = build_tax_book(
-        (fill(1, day=-100), fill(2, side=Side.SELL, price="9"), fill(3, owner="other", price="8")),
-        (account(), account("other")),
-        registry(),
-        "PAPER",
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100),
+                fill(2, side=Side.SELL, price="9"),
+                fill(3, owner="other", price="8"),
+            ),
+            (account(), account("other")),
+            registry(),
+            "PAPER",
+        ),
     )
     assert len(book.adjustments) == 1
     assert book.sales[0].wash_disallowed == Decimal("10") and book.sales[0].taxable_gain == 0
@@ -384,17 +491,21 @@ def test_TX_05_simultaneous_cross_account_rebuy_has_available_replacement_shares
 
 
 def test_TX_05_permanent_loss_is_attributed_only_to_its_own_disposal() -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-100),
-            fill(2, side=Side.SELL, price="9"),
-            fill(3, day=-100, owner="other", price="8"),
-            fill(4, side=Side.SELL, owner="other", price="11"),
-            fill(5, day=1, owner="ira"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100),
+                fill(2, side=Side.SELL, price="9"),
+                fill(3, day=-100, owner="other", price="8"),
+                fill(4, side=Side.SELL, owner="other", price="11"),
+                fill(5, day=1, owner="ira"),
+            ),
+            (account(), account("other"), account("ira", status=TaxStatus.IRA)),
+            registry(),
+            "PAPER",
         ),
-        (account(), account("other"), account("ira", status=TaxStatus.IRA)),
-        registry(),
-        "PAPER",
     )
     assert [
         (row.account_id, row.wash_disallowed, row.permanent_disallowed, row.taxable_gain)
@@ -412,14 +523,20 @@ def test_TX_05_partial_washed_share_interval_preserves_undisposed_extra_basis() 
         fill(3, day=1, qty=4, price="8"),
         fill(4, side=Side.SELL, day=2, qty=1, price="10"),
     )
-    book = build_tax_book(rows, (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, rows, (account(),), registry(), "PAPER")
+    )
     allocation = (book.adjustments[0], ((0, 4),))
-    sales, lots, _ = accounting._rebuild(
-        rows,
-        {"tax": account()},
-        (allocation,),
-        book.history,
-        {rows[0].fill_id: {0, 4}, rows[2].fill_id: {0, 4}},
+    sales, lots, _ = _returned_or_assert(
+        "accounting._rebuild",
+        bind_call(
+            accounting._rebuild,
+            rows,
+            {"tax": account()},
+            (allocation,),
+            book.history,
+            {rows[0].fill_id: {0, 4}, rows[2].fill_id: {0, 4}},
+        ),
     )
     assert sales[-1].basis == Decimal("9") and sales[-1].wash_basis == Decimal("1")
     assert [(row.qty, row.basis, row.wash_basis) for row in lots] == [
@@ -462,7 +579,9 @@ def test_TX_02_row_capacity_accepts_exact_boundary_and_refuses_overflow(
     # Use a small disposable capacity to exercise the inclusive contract without a huge ledger.
     monkeypatch.setattr(accounting, "MAX_ACCOUNTING_ROWS", 2)
     rows = (fill(1, day=-100), fill(2, side=Side.SELL, price="11"))
-    book = build_tax_book(rows, (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, rows, (account(),), registry(), "PAPER")
+    )
     assert len(book.fills) == 2 and book.sales[0].economic_gain == Decimal("10")
     with pytest.raises(DataIntegrityError):
         build_tax_book((*rows, fill(3, day=1)), (account(),), registry(), "PAPER")
@@ -532,9 +651,12 @@ def test_TX_05_unverifiable_wash_allocation_has_specific_audit_refusal(case: str
         purchase = fill(3, owner="other", qty=4, price="8")
     else:
         loss = loss.model_copy(update={"execution_id": UUID(int=2)})
-    matcher = WashSaleMatcher(registry())
-    adjusted = matcher.adjustments(
-        (loss, buy(3, account="other", qty=4, ts=purchase.ts)), ACCOUNTS
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, registry()))
+    adjusted = _returned_or_assert(
+        "matcher.adjustments",
+        bind_call(
+            matcher.adjustments, (loss, buy(3, account="other", qty=4, ts=purchase.ts)), ACCOUNTS
+        ),
     )[0]
     ranges = ((0, 4),) if case == "missing_execution" else ((0, 3),)
     message = (
@@ -559,7 +681,13 @@ def test_TX_02_interval_capacity_refusal_is_auditable(monkeypatch: pytest.Monkey
         with exact_tax_error("TX-02: bounded accounting intervals exceeded"):
             build_tax_book(rows, (account(),), registry(), "PAPER")
     assert (
-        sum(lot.qty for lot in build_tax_book(rows, (account(),), registry(), "PAPER").lots) == 20
+        sum(
+            lot.qty
+            for lot in _returned_or_assert(
+                "build_tax_book", bind_call(build_tax_book, rows, (account(),), registry(), "PAPER")
+            ).lots
+        )
+        == 20
     )
 
 
@@ -578,7 +706,9 @@ def test_TX_05_unfinished_wash_chain_refuses_with_exact_audit_text(
         patch.setattr(accounting, "MAX_WASH_PASSES", 1)
         with exact_tax_error("TX-05: wash basis/tacking did not converge within its bound"):
             build_tax_book(rows, (account(),), registry(), "PAPER")
-    final = build_tax_book(rows, (account(),), registry(), "PAPER")
+    final = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, rows, (account(),), registry(), "PAPER")
+    )
     assert final.lots[0].basis == Decimal("80")
     assert [row.wash_disallowed for row in final.sales] == [Decimal("10"), Decimal("20")]
 
@@ -590,17 +720,21 @@ def test_TX_05_shared_capacity_keeps_old_wash_basis_when_later_loss_uses_unmatch
 ) -> None:
     other = account("other", compressed=compressed)
     third = account("third", status=third_status)
-    book = build_tax_book(
-        (
-            fill(1, day=-100, qty=6),
-            fill(2, side=Side.SELL, qty=3, price="8"),
-            fill(3, owner="other", qty=4, price="7"),
-            fill(4, owner="other", side=Side.SELL, day=1, qty=2, price="6"),
-            fill(5, owner="third", day=2, qty=2, price="5"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100, qty=6),
+                fill(2, side=Side.SELL, qty=3, price="8"),
+                fill(3, owner="other", qty=4, price="7"),
+                fill(4, owner="other", side=Side.SELL, day=1, qty=2, price="6"),
+                fill(5, owner="third", day=2, qty=2, price="5"),
+            ),
+            (account(), other, third),
+            registry(),
+            "PAPER",
         ),
-        (account(), other, third),
-        registry(),
-        "PAPER",
     )
     assert [(row.economic_gain, row.wash_disallowed, row.taxable_gain) for row in book.sales] == [
         (Decimal("-6"), Decimal("6"), Decimal("0")),

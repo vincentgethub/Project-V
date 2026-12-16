@@ -6,12 +6,13 @@ import csv
 import io
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
+from functools import partial as bind_call
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypeVar, cast
 
 import pytest
 from sqlalchemy import select
@@ -41,17 +42,35 @@ from backend.tax.storage import read_fills
 from backend.tests.test_tax_accounting import account, fill
 from backend.tests.test_wash_sales import exact_tax_error, registry
 
+_T = TypeVar("_T")
+
+
+def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
+    """A tax call that is expected to return must fail by assertion, not by raising."""
+    result: _T | None = None
+    error: Exception | None = None
+    try:
+        result = thunk()
+    except Exception as caught:
+        error = caught
+    assert error is None, f"{label} raised {type(error).__name__}: {error}"
+    return cast(_T, result)
+
 
 def test_all_simulated_export_headers_rows_and_immutable_files(tmp_path: Path) -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-100),
-            fill(2, side=Side.SELL, price="9.00"),
-            fill(3, day=1, qty=4, price="8.00"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-100),
+                fill(2, side=Side.SELL, price="9.00"),
+                fill(3, day=1, qty=4, price="8.00"),
+            ),
+            (account(),),
+            registry(),
+            "PAPER",
         ),
-        (account(),),
-        registry(),
-        "PAPER",
     )
     totals, files = render_report(
         book, (), TaxProfile(), registry(), 2026, date(2026, 10, 4), simulate=True
@@ -76,15 +95,19 @@ def test_all_simulated_export_headers_rows_and_immutable_files(tmp_path: Path) -
 
 def test_netting_estimate_and_unclassified_income() -> None:
     # ST gain 50; LT loss 50 offsets it. DIV subtype is retained/unclassified.
-    book = build_tax_book(
-        (
-            fill(1, day=-366, qty=10, price="20.00"),
-            fill(2, day=-100, qty=10),
-            fill(3, side=Side.SELL, qty=20, price="15.00"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-366, qty=10, price="20.00"),
+                fill(2, day=-100, qty=10),
+                fill(3, side=Side.SELL, qty=20, price="15.00"),
+            ),
+            (account(),),
+            registry(),
+            "PAPER",
         ),
-        (account(),),
-        registry(),
-        "PAPER",
     )
     income = TaxIncome(
         activity_id="div",
@@ -113,11 +136,15 @@ def test_netting_estimate_and_unclassified_income() -> None:
     [("single", "3000", "2000"), ("married_filing_separately", "1500", "3500")],
 )
 def test_net_loss_limit_and_carryover(status: str, deduction: str, carry: str) -> None:
-    book = build_tax_book(
-        (fill(1, day=-100, qty=1000), fill(2, side=Side.SELL, qty=1000, price="5.00")),
-        (account(),),
-        registry(),
-        "PAPER",
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (fill(1, day=-100, qty=1000), fill(2, side=Side.SELL, qty=1000, price="5.00")),
+            (account(),),
+            registry(),
+            "PAPER",
+        ),
     )
     totals = annual(
         book,
@@ -134,11 +161,15 @@ def test_net_loss_limit_and_carryover(status: str, deduction: str, carry: str) -
 
 
 def test_1099_difference_strict_cent_and_no_arbitrary_match(tmp_path: Path) -> None:
-    book = build_tax_book(
-        (fill(1, day=-100), fill(2, side=Side.SELL, price="11.00")),
-        (account(),),
-        registry(),
-        "PAPER",
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (fill(1, day=-100), fill(2, side=Side.SELL, price="11.00")),
+            (account(),),
+            registry(),
+            "PAPER",
+        ),
     )
     ours = book.sales[0]
     broker = Broker1099(
@@ -255,16 +286,20 @@ def test_TX_07_long_term_carryover_consumes_only_unused_short_term_deduction(
     carry_st: str,
     carry_lt: str,
 ) -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-500, qty=1000, owner="long"),
-            fill(2, side=Side.SELL, qty=1000, price=lt_price, owner="long"),
-            fill(3, day=-100, qty=1000),
-            fill(4, side=Side.SELL, qty=1000, price=st_price),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-500, qty=1000, owner="long"),
+                fill(2, side=Side.SELL, qty=1000, price=lt_price, owner="long"),
+                fill(3, day=-100, qty=1000),
+                fill(4, side=Side.SELL, qty=1000, price=st_price),
+            ),
+            (account(), account("long")),
+            registry(),
+            "PAPER",
         ),
-        (account(), account("long")),
-        registry(),
-        "PAPER",
     )
     totals = annual(book, (), TaxProfile(), 2026, date(2027, 2, 1), simulate=True)
     assert (
@@ -279,16 +314,20 @@ def test_TX_07_long_term_carryover_consumes_only_unused_short_term_deduction(
 
 
 def test_TX_06_08_broker_income_classes_and_all_four_rates_are_separate() -> None:
-    book = build_tax_book(
-        (
-            fill(1, day=-500),
-            fill(2, side=Side.SELL, price="12"),
-            fill(3, day=-100, owner="other"),
-            fill(4, side=Side.SELL, price="13", owner="other"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-500),
+                fill(2, side=Side.SELL, price="12"),
+                fill(3, day=-100, owner="other"),
+                fill(4, side=Side.SELL, price="13", owner="other"),
+            ),
+            (account(), account("other")),
+            registry(),
+            "PAPER",
         ),
-        (account(), account("other")),
-        registry(),
-        "PAPER",
     )
     incomes = tuple(
         TaxIncome(
@@ -333,7 +372,9 @@ def test_TX_06_08_broker_income_classes_and_all_four_rates_are_separate() -> Non
 
 
 def test_TX_08_empty_income_and_gains_do_not_invent_a_one_dollar_tax_base() -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     totals = annual(
         book,
         (),
@@ -350,7 +391,9 @@ def test_TX_08_empty_income_and_gains_do_not_invent_a_one_dollar_tax_base() -> N
 def test_TX_08_exact_rate_tail_cannot_round_a_positive_cent_remainder_down(
     extra_places: int,
 ) -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     income = TaxIncome(
         activity_id="interest",
         account_id="tax",
@@ -373,7 +416,9 @@ def test_TX_08_exact_rate_tail_cannot_round_a_positive_cent_remainder_down(
 
 
 def test_TX_08_all_rates_unavailable_still_reports_totals_without_an_estimate() -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     profile = TaxProfile(
         federal_st_rate=None, federal_lt_rate=None, state_rate=None, niit_rate=None
     )
@@ -386,7 +431,9 @@ def test_TX_08_all_rates_unavailable_still_reports_totals_without_an_estimate() 
 def test_TX_05_export_discloses_open_or_complete_year_end_wash_window(
     day: date, complete: bool
 ) -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     totals, files = render_report(book, (), TaxProfile(), registry(), 2026, day, simulate=True)
     assert totals.wash_window_complete == complete
     line = next(
@@ -403,13 +450,17 @@ def test_TX_05_export_discloses_open_or_complete_year_end_wash_window(
 
 @pytest.mark.parametrize("year", [1900, 9998])
 def test_TX_07_supported_tax_year_endpoints(year: int) -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     totals = annual(book, (), TaxProfile(), year, date(min(year + 1, 9999), 2, 1), simulate=True)
     assert totals.year == year and totals.wash_window_complete
 
 
 def test_TX_01_annual_rejects_mutable_income_and_non_boolean_simulation() -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     with pytest.raises(DataIntegrityError):
         annual(
             book,
@@ -424,7 +475,9 @@ def test_TX_01_annual_rejects_mutable_income_and_non_boolean_simulation() -> Non
 
 
 def test_TX_01_annual_paper_reporting_requires_explicit_simulation() -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     with pytest.raises(DataIntegrityError):
         annual(book, (), TaxProfile(), 2026, date(2027, 2, 1))
 
@@ -439,11 +492,15 @@ def test_TX_01_05_report_calendar_evidence_cannot_override_comparisons(forgery: 
         def __ge__(self, other: date) -> bool:
             return True
 
-    book = build_tax_book(
-        (fill(1, day=-500), fill(2, side=Side.SELL, day=-400, price="11")),
-        (account(),),
-        registry(),
-        "PAPER",
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (fill(1, day=-500), fill(2, side=Side.SELL, day=-400, price="11")),
+            (account(),),
+            registry(),
+            "PAPER",
+        ),
     )
     clean = annual(book, (), TaxProfile(), 2026, date(2027, 1, 1), simulate=True)
     assert clean.net_st == 0 and not clean.wash_window_complete
@@ -455,7 +512,9 @@ def test_TX_01_05_report_calendar_evidence_cannot_override_comparisons(forgery: 
 
 
 def test_TX_06_zero_fee_is_valid_income_evidence() -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     zero = TaxIncome(
         activity_id="fee",
         account_id="tax",
@@ -478,16 +537,20 @@ def test_TX_07_8949_rows_have_correct_term_box_status_and_wash_code(
     boxes: tuple[str | None, str | None],
 ) -> None:
     owner = account().model_copy(update={"form_box_st": boxes[0], "form_box_lt": boxes[1]})
-    book = build_tax_book(
-        (
-            fill(1, day=-500, price="12"),
-            fill(2, day=-100, price="8"),
-            fill(3, side=Side.SELL, qty=20, price="10"),
-            fill(4, day=1, qty=3, owner="ira"),
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(
+            build_tax_book,
+            (
+                fill(1, day=-500, price="12"),
+                fill(2, day=-100, price="8"),
+                fill(3, side=Side.SELL, qty=20, price="10"),
+                fill(4, day=1, qty=3, owner="ira"),
+            ),
+            (owner, account("ira", status=TaxStatus.IRA)),
+            registry(),
+            "PAPER",
         ),
-        (owner, account("ira", status=TaxStatus.IRA)),
-        registry(),
-        "PAPER",
     )
     _, files = render_report(
         book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
@@ -530,7 +593,10 @@ def test_TX_01_07_export_selection_filters_account_and_year_in_every_table() -> 
         fill(7, side=Side.SELL, owner="other", price="13"),
         fill(8, day=1, owner="other"),
     )
-    book = build_tax_book(fills, (account(), account("other")), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(build_tax_book, fills, (account(), account("other")), registry(), "PAPER"),
+    )
     incomes = tuple(
         TaxIncome(
             activity_id=str(i),
@@ -597,7 +663,10 @@ def test_TX_01_07_export_selection_filters_account_and_year_in_every_table() -> 
 
 def test_TX_01_live_exports_keep_estimate_label_and_multiple_owner_names() -> None:
     live = fill(1).model_copy(update={"env": "LIVE"})
-    book = build_tax_book((live,), (account(), account("other")), registry(), "LIVE")
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(build_tax_book, (live,), (account(), account("other")), registry(), "LIVE"),
+    )
     _, files = render_report(book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1))
     assert (
         files["README.txt"]
@@ -615,7 +684,9 @@ def test_TX_01_live_exports_keep_estimate_label_and_multiple_owner_names() -> No
 def test_TX_07_export_payload_capacity_is_inclusive(
     tmp_path: Path, size: int, accepted: bool
 ) -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     totals, files = render_report(
         book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
     )
@@ -633,7 +704,9 @@ def test_TX_07_export_payload_capacity_is_inclusive(
 
 
 def test_TX_07_bytearray_payload_refuses_before_publication(tmp_path: Path) -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     totals, files = render_report(
         book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
     )
@@ -647,7 +720,10 @@ def test_TX_07_bytearray_payload_refuses_before_publication(tmp_path: Path) -> N
 
 
 def test_TX_10_publication_paths_bind_year_account_environment_and_content(tmp_path: Path) -> None:
-    book = build_tax_book((), (account(), account("other")), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book",
+        bind_call(build_tax_book, (), (account(), account("other")), registry(), "PAPER"),
+    )
     totals, files = render_report(
         book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
     )
@@ -669,7 +745,9 @@ def test_TX_10_corrupt_existing_export_is_refused_without_reading_its_large_tail
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     totals, files = render_report(
         book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
     )
@@ -712,7 +790,9 @@ def test_TX_10_corrupt_existing_export_is_refused_without_reading_its_large_tail
 def test_TX_10_new_export_directories_are_owner_private_under_permissive_umask(
     tmp_path: Path,
 ) -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     totals, files = render_report(
         book, (), TaxProfile(), registry(), 2026, date(2027, 2, 1), simulate=True
     )
@@ -732,7 +812,9 @@ def test_TX_10_new_export_directories_are_owner_private_under_permissive_umask(
 def test_TX_06_income_capacity_is_exact_and_never_silently_truncates(
     count: int, accepted: bool
 ) -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     row = TaxIncome(
         activity_id="first",
         account_id="tax",
@@ -769,7 +851,9 @@ def test_TX_01_06_annual_refusals_have_exact_outer_and_retained_audit_text(
 ) -> None:
     owners = (account(status=TaxStatus.IRA),) if case == "no_taxable_owner" else (account(),)
     rows = (fill(1),) if case == "future_fill" else ()
-    book = build_tax_book(rows, owners, registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, rows, owners, registry(), "PAPER")
+    )
     income = TaxIncome(
         activity_id="evidence",
         account_id="tax",
@@ -805,7 +889,9 @@ def test_TX_01_06_annual_refusals_have_exact_outer_and_retained_audit_text(
 
 
 def test_TX_02_10_export_refusal_reports_the_exact_book_mismatch() -> None:
-    book = build_tax_book((fill(1),), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (fill(1),), (account(),), registry(), "PAPER")
+    )
     changed = book.lots[0].model_copy(update={"basis": Decimal("101")})
     forged = book.model_copy(update={"lots": (changed,)})
     with exact_tax_error("TX-02/10: tax book differs from verified executed accounting"):
@@ -841,7 +927,9 @@ def test_TX_06_zero_capital_term_does_not_change_other_term_or_attested_zero_tex
 def test_TX_10_accepted_padded_income_export_keeps_its_existing_audit_address(
     tmp_path: Path, rate: Decimal | None, identity: str
 ) -> None:
-    book = build_tax_book((), (account(),), registry(), "PAPER")
+    book = _returned_or_assert(
+        "build_tax_book", bind_call(build_tax_book, (), (account(),), registry(), "PAPER")
+    )
     income = TaxIncome(
         activity_id="padded-interest",
         account_id="tax",

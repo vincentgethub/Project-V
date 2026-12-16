@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
-from typing import cast
+from functools import partial as bind_call
+from typing import TypeVar, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -42,17 +44,45 @@ ACCOUNTS = (
 )
 
 
+_T = TypeVar("_T")
+
+
+def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
+    """A tax-lot call that is expected to return must fail by assertion, not by raising."""
+    result: _T | None = None
+    error: Exception | None = None
+    try:
+        result = thunk()
+    except Exception as caught:
+        error = caught
+    assert error is None, f"{label} raised {type(error).__name__}: {error}"
+    return cast(_T, result)
+
+
+def _first_row(rows: tuple[_T, ...], label: str) -> _T:
+    """Row lookup must fail by assertion when a mutant returns no rows."""
+    assert len(rows) >= 1, f"{label} returned no rows"
+    return rows[0]
+
+
 @contextmanager
 def exact_tax_error(
     message: str, *, detail: str | None = None, detail_type: type[Exception] = ValueError
 ) -> Iterator[None]:
     """Audit refusal type/text, including the retained reason of a wrapped refusal."""
-    with pytest.raises(DataIntegrityError) as captured:
+    error: Exception | None = None
+    try:
         yield
-    assert type(captured.value) is DataIntegrityError
-    assert str(captured.value) == message
+    except Exception as caught:
+        error = caught
+    assert isinstance(error, DataIntegrityError), (
+        f"expected DataIntegrityError {message!r}, got "
+        + ("no error" if error is None else f"{type(error).__name__}: {error}")
+    )
+    assert type(error) is DataIntegrityError
+    assert str(error) == message
     if detail is not None:
-        reason = captured.value.__context__
+        reason = error.__context__
         assert type(reason) is detail_type
         assert str(reason) == detail
 
@@ -125,7 +155,19 @@ def sale(
 
 def adjustment() -> WashAdjustment:
     """CMP-02: valid matched evidence for standalone exporter fault tests."""
-    return WashSaleMatcher(registry()).adjustments((sale(1), buy(2)), ACCOUNTS)[0]
+    return _first_row(
+        _returned_or_assert(
+            "WashSaleMatcher(registry()).adjustments",
+            bind_call(
+                _returned_or_assert(
+                    "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+                ).adjustments,
+                (sale(1), buy(2)),
+                ACCOUNTS,
+            ),
+        ),
+        "result",
+    )
 
 
 def marked_lot(
@@ -150,7 +192,16 @@ def test_TX_marked_outside_accounts_review_inclusive_window(
 ) -> None:
     lot = marked_lot(20, account=account, acquired=NOW + timedelta(days=offset))
     loss = sale(1, loss=Decimal("0.01"))
-    result = WashSaleMatcher(registry()).marked_external_lots(loss, (lot,))
+    result = _returned_or_assert(
+        "WashSaleMatcher(registry()).marked_external_lots",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).marked_external_lots,
+            loss,
+            (lot,),
+        ),
+    )
     assert result == ((lot,) if review else ())
     # Awareness must not invent a retirement classification, disallowance or basis change.
     assert lot.cost_basis == Decimal("12.50") and lot.qty == 3
@@ -164,19 +215,41 @@ def test_TX_marked_lots_use_declared_identity_and_external_ownership() -> None:
         marked_lot(22, account="tax"),
         marked_lot(23, account="merrill"),
     )
-    matcher = WashSaleMatcher(registry(grouped=True))
-    assert matcher.marked_external_lots(sale(1), lots) == (lots[0], lots[3])
-    assert matcher.marked_external_lots(sale(1, loss=Decimal(0)), lots) == ()
-    assert matcher.marked_external_lots(sale(1), ()) == ()
+    matcher = _returned_or_assert(
+        "WashSaleMatcher", bind_call(WashSaleMatcher, registry(grouped=True))
+    )
+    assert _returned_or_assert(
+        "matcher.marked_external_lots", bind_call(matcher.marked_external_lots, sale(1), lots)
+    ) == (lots[0], lots[3])
+    assert (
+        _returned_or_assert(
+            "matcher.marked_external_lots",
+            bind_call(matcher.marked_external_lots, sale(1, loss=Decimal(0)), lots),
+        )
+        == ()
+    )
+    assert (
+        _returned_or_assert(
+            "matcher.marked_external_lots", bind_call(matcher.marked_external_lots, sale(1), ())
+        )
+        == ()
+    )
 
 
 def test_TX_marked_window_uses_exchange_date_across_utc_midnight() -> None:
     sold = datetime(2026, 10, 3, 1, tzinfo=UTC)  # October 2 in New York.
     day30 = marked_lot(20, acquired=datetime(2026, 11, 1, 23, tzinfo=UTC))
     day31 = marked_lot(21, acquired=datetime(2026, 11, 2, 23, tzinfo=UTC))
-    assert WashSaleMatcher(registry()).marked_external_lots(sale(1, ts=sold), (day30, day31)) == (
-        day30,
-    )
+    assert _returned_or_assert(
+        "WashSaleMatcher(registry()).marked_external_lots",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).marked_external_lots,
+            sale(1, ts=sold),
+            (day30, day31),
+        ),
+    ) == (day30,)
 
 
 @pytest.mark.parametrize(
@@ -212,19 +285,37 @@ def test_TX_marked_awareness_refuses_invalid_evidence(case: str) -> None:
 def test_cmp_02_same_time_replacements_have_stable_share_priority() -> None:
     earlier_id = buy(2, qty=1, account="ira")
     later_id = buy(3, qty=1, account="other")
-    rows = WashSaleMatcher(registry()).adjustments((later_id, sale(1, qty=1), earlier_id), ACCOUNTS)
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (later_id, sale(1, qty=1), earlier_id),
+            ACCOUNTS,
+        ),
+    )
     assert len(rows) == 1
-    assert rows[0].replacement_trade_id == earlier_id.trade_id and rows[0].permanent_loss
+    assert (
+        _first_row(rows, "rows").replacement_trade_id == earlier_id.trade_id
+        and _first_row(rows, "rows").permanent_loss
+    )
 
 
 def test_cmp_02_partial_replacements_cannot_overallocate_remaining_loss() -> None:
-    rows = WashSaleMatcher(registry()).adjustments(
-        (
-            sale(1, qty=3, loss=Decimal("6")),
-            buy(2, qty=1),
-            buy(3, qty=5, ts=NOW + timedelta(days=1)),
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (
+                sale(1, qty=3, loss=Decimal("6")),
+                buy(2, qty=1),
+                buy(3, qty=5, ts=NOW + timedelta(days=1)),
+            ),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert [(row.qty, row.disallowed_loss) for row in rows] == [
         (1, Decimal("2")),
@@ -233,18 +324,26 @@ def test_cmp_02_partial_replacements_cannot_overallocate_remaining_loss() -> Non
 
 
 def test_cmp_02_fifo_disposal_spanning_purchases_keeps_only_retained_shares() -> None:
-    rows = WashSaleMatcher(registry()).adjustments(
-        (
-            buy(1, qty=2, account="tax", ts=NOW - timedelta(days=3)),
-            buy(2, qty=2, account="tax", ts=NOW - timedelta(days=2)),
-            sale(3, qty=3, loss=Decimal(0), held_from=None),
-            sale(4, account="other", qty=1, loss=Decimal("4"), ts=NOW + timedelta(days=1)),
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (
+                buy(1, qty=2, account="tax", ts=NOW - timedelta(days=3)),
+                buy(2, qty=2, account="tax", ts=NOW - timedelta(days=2)),
+                sale(3, qty=3, loss=Decimal(0), held_from=None),
+                sale(4, account="other", qty=1, loss=Decimal("4"), ts=NOW + timedelta(days=1)),
+            ),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert len(rows) == 1
-    assert rows[0].replacement_trade_id == UUID(int=2)
-    assert rows[0].qty == 1 and rows[0].disallowed_loss == Decimal("4")
+    assert _first_row(rows, "rows").replacement_trade_id == UUID(int=2)
+    assert _first_row(rows, "rows").qty == 1 and _first_row(
+        rows, "rows"
+    ).disallowed_loss == Decimal("4")
 
 
 def test_cmp_02_one_execution_with_gain_and_loss_slices_has_only_a_loss_snapshot() -> None:
@@ -263,12 +362,21 @@ def test_cmp_02_one_execution_with_gain_and_loss_slices_has_only_a_loss_snapshot
         loss.model_copy(update={"execution_id": UUID(int=100)}),
         gain.model_copy(update={"execution_id": UUID(int=100)}),
     )
-    matcher = WashSaleMatcher(registry())
-    ordered, _ = matcher._inputs(history, ACCOUNTS)
-    loss_snapshots = matcher._survivors(ordered)
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, registry()))
+    ordered, _ = _returned_or_assert(
+        "matcher._inputs", bind_call(matcher._inputs, history, ACCOUNTS)
+    )
+    loss_snapshots = _returned_or_assert(
+        "matcher._survivors", bind_call(matcher._survivors, ordered)
+    )
     assert set(loss_snapshots) == {loss.trade_id}
     assert loss_snapshots[loss.trade_id] == {UUID(int=1): 0, UUID(int=2): 0}
-    assert matcher.adjustments(history, ACCOUNTS) == ()
+    assert (
+        _returned_or_assert(
+            "matcher.adjustments", bind_call(matcher.adjustments, history, ACCOUNTS)
+        )
+        == ()
+    )
 
 
 @pytest.mark.parametrize(
@@ -282,46 +390,80 @@ def test_cmp_02_retained_share_ranges_skip_previous_matches_without_reusing_them
     expected: tuple[tuple[int, int], ...],
 ) -> None:
     # Seven acquired shares; disposed prefixes and already washed ranges are unavailable.
-    assert WashSaleMatcher._available_slices(first, 7, assigned, requested) == expected
+    assert (
+        _returned_or_assert(
+            "_available_slices",
+            bind_call(WashSaleMatcher._available_slices, first, 7, assigned, requested),
+        )
+        == expected
+    )
 
 
 @pytest.mark.parametrize("offset,expected", [(-31, 0), (-30, 100), (0, 100), (30, 100), (31, 0)])
 def test_cmp_01_cmp_02_inclusive_day_30_and_31(offset: int, expected: int) -> None:
-    rows = WashSaleMatcher(registry()).adjustments(
-        (buy(2, ts=NOW + timedelta(days=offset)), sale(1)), ACCOUNTS
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (buy(2, ts=NOW + timedelta(days=offset)), sale(1)),
+            ACCOUNTS,
+        ),
     )
     assert sum(row.qty for row in rows) == expected
 
 
 def test_cmp_02_partial_loss_does_not_absorb_unmatched_loss() -> None:
-    rows = WashSaleMatcher(registry()).adjustments((sale(1), buy(2, qty=10)), ACCOUNTS)
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (sale(1), buy(2, qty=10)),
+            ACCOUNTS,
+        ),
+    )
     assert len(rows) == 1
-    assert rows[0].disallowed_loss == Decimal("10.00")
-    assert rows[0].cost_basis == Decimal("100.00")
-    assert rows[0].adjusted_basis == Decimal("110.00")
-    exported = WashSaleMatcher.form_8949_rows(rows)
-    assert exported[0].proceeds == Decimal("90.00")
-    assert exported[0].adjustment == Decimal("10.00")
-    assert exported[0].gain_or_loss == 0
-    assert exported[0].code == "W"
+    assert _first_row(rows, "rows").disallowed_loss == Decimal("10.00")
+    assert _first_row(rows, "rows").cost_basis == Decimal("100.00")
+    assert _first_row(rows, "rows").adjusted_basis == Decimal("110.00")
+    exported = _returned_or_assert(
+        "form_8949_rows", bind_call(WashSaleMatcher.form_8949_rows, rows)
+    )
+    assert _first_row(exported, "exported").proceeds == Decimal("90.00")
+    assert _first_row(exported, "exported").adjustment == Decimal("10.00")
+    assert _first_row(exported, "exported").gain_or_loss == 0
+    assert _first_row(exported, "exported").code == "W"
 
 
 def test_cmp_02_irs_publication_550_example_chronological_matching() -> None:
     acquired = datetime(2024, 9, 20, 16, tzinfo=UTC)
     sold = datetime(2025, 1, 3, 16, tzinfo=UTC)
-    rows = WashSaleMatcher(registry()).adjustments(
-        (
-            buy(1, ts=acquired, price=Decimal("50.00"), account="tax"),
-            buy(2, qty=50, ts=datetime(2024, 12, 13, 16, tzinfo=UTC), price=Decimal("55.00")),
-            buy(3, qty=25, ts=datetime(2024, 12, 20, 16, tzinfo=UTC), price=Decimal("45.00")),
-            sale(4, ts=sold, price=Decimal("40.00"), loss=Decimal("1000.00"), held_from=acquired),
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (
+                buy(1, ts=acquired, price=Decimal("50.00"), account="tax"),
+                buy(2, qty=50, ts=datetime(2024, 12, 13, 16, tzinfo=UTC), price=Decimal("55.00")),
+                buy(3, qty=25, ts=datetime(2024, 12, 20, 16, tzinfo=UTC), price=Decimal("45.00")),
+                sale(
+                    4, ts=sold, price=Decimal("40.00"), loss=Decimal("1000.00"), held_from=acquired
+                ),
+            ),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert [row.qty for row in rows] == [50, 25]
     assert [row.disallowed_loss for row in rows] == [Decimal("500"), Decimal("250")]
     assert [row.adjusted_basis for row in rows] == [Decimal("3250"), Decimal("1375")]
-    exported = WashSaleMatcher.form_8949_rows(rows)
+    exported = _returned_or_assert(
+        "form_8949_rows", bind_call(WashSaleMatcher.form_8949_rows, rows)
+    )
     assert sum(row.adjustment for row in exported) == Decimal("750")
     assert sum(row.proceeds for row in exported) == Decimal("3000")
     assert sum(row.cost_basis for row in exported) == Decimal("3750")
@@ -329,7 +471,19 @@ def test_cmp_02_irs_publication_550_example_chronological_matching() -> None:
 
 @pytest.mark.parametrize("account", ["ira", "roth"])
 def test_cmp_01_ira_roth_permanent_loss_no_basis_increase(account: str) -> None:
-    row = WashSaleMatcher(registry()).adjustments((sale(1), buy(2, account=account)), ACCOUNTS)[0]
+    row = _first_row(
+        _returned_or_assert(
+            "WashSaleMatcher(registry()).adjustments",
+            bind_call(
+                _returned_or_assert(
+                    "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+                ).adjustments,
+                (sale(1), buy(2, account=account)),
+                ACCOUNTS,
+            ),
+        ),
+        "result",
+    )
     assert row.permanent_loss
     assert row.adjusted_basis is None
     assert row.disallowed_loss == Decimal("100")
@@ -338,84 +492,143 @@ def test_cmp_01_ira_roth_permanent_loss_no_basis_increase(account: str) -> None:
 @pytest.mark.parametrize("account", ["ira", "roth"])
 def test_cmp_02_ira_roth_loss_sales_have_no_taxable_loss_deduction(account: str) -> None:
     assert (
-        WashSaleMatcher(registry()).adjustments((sale(1, account=account), buy(2)), ACCOUNTS) == ()
+        _returned_or_assert(
+            "WashSaleMatcher(registry()).adjustments",
+            bind_call(
+                _returned_or_assert(
+                    "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+                ).adjustments,
+                (sale(1, account=account), buy(2)),
+                ACCOUNTS,
+            ),
+        )
+        == ()
     )
 
 
 def test_cmp_01_identical_group_and_drip_other_accounts() -> None:
-    rows = WashSaleMatcher(registry(grouped=True)).adjustments(
-        (sale(1), buy(2, qty=25, symbol="BBB", drip=True), buy(3, symbol="CCC")), ACCOUNTS
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry(grouped=True)).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry(grouped=True))
+            ).adjustments,
+            (sale(1), buy(2, qty=25, symbol="BBB", drip=True), buy(3, symbol="CCC")),
+            ACCOUNTS,
+        ),
     )
     assert len(rows) == 1
-    assert rows[0].replacement_trade_id == UUID(int=2)
-    assert rows[0].qty == 25
+    assert _first_row(rows, "rows").replacement_trade_id == UUID(int=2)
+    assert _first_row(rows, "rows").qty == 25
 
 
 def test_cmp_02_loss_lot_cannot_replace_its_own_disposed_shares() -> None:
     acquired = NOW - timedelta(days=10)
     original = buy(1, account="tax", ts=acquired)
     loss = sale(2, held_from=acquired, origin=original.trade_id)
-    assert WashSaleMatcher(registry()).adjustments((loss, original), ACCOUNTS) == ()
+    assert (
+        _returned_or_assert(
+            "WashSaleMatcher(registry()).adjustments",
+            bind_call(
+                _returned_or_assert(
+                    "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+                ).adjustments,
+                (loss, original),
+                ACCOUNTS,
+            ),
+        )
+        == ()
+    )
 
 
 def test_cmp_02_retained_shares_of_original_purchase_can_replace_sold_slice() -> None:
     acquired = NOW - timedelta(days=10)
-    rows = WashSaleMatcher(registry()).adjustments(
-        (
-            buy(1, account="tax", ts=acquired),
-            sale(2, qty=50, loss=Decimal("50"), held_from=acquired),
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (
+                buy(1, account="tax", ts=acquired),
+                sale(2, qty=50, loss=Decimal("50"), held_from=acquired),
+            ),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert len(rows) == 1
-    assert rows[0].qty == 50
+    assert _first_row(rows, "rows").qty == 50
 
 
 def test_cmp_02_disposed_before_loss_purchase_is_not_available() -> None:
     acquired = NOW - timedelta(days=10)
-    rows = WashSaleMatcher(registry()).adjustments(
-        (
-            buy(1, ts=acquired),
-            sale(
-                2, account="other", loss=Decimal(0), ts=NOW - timedelta(days=5), held_from=acquired
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (
+                buy(1, ts=acquired),
+                sale(
+                    2,
+                    account="other",
+                    loss=Decimal(0),
+                    ts=NOW - timedelta(days=5),
+                    held_from=acquired,
+                ),
+                sale(3),
             ),
-            sale(3),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert rows == ()
 
 
 def test_cmp_02_later_disposal_does_not_erase_prior_valid_match() -> None:
-    rows = WashSaleMatcher(registry()).adjustments(
-        (
-            sale(1),
-            buy(2, ts=NOW + timedelta(days=1)),
-            sale(3, account="other", loss=Decimal(0), ts=NOW + timedelta(days=2), held_from=None),
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (
+                sale(1),
+                buy(2, ts=NOW + timedelta(days=1)),
+                sale(
+                    3, account="other", loss=Decimal(0), ts=NOW + timedelta(days=2), held_from=None
+                ),
+            ),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert len(rows) == 1
-    assert rows[0].replacement_trade_id == UUID(int=2)
+    assert _first_row(rows, "rows").replacement_trade_id == UUID(int=2)
 
 
 def test_cmp_02_shared_capacity_does_not_reuse_retained_previously_matched_shares() -> None:
     acquired = NOW - timedelta(days=1)
-    rows = WashSaleMatcher(registry()).adjustments(
-        (
-            buy(1, ts=acquired),
-            sale(2, qty=75, loss=Decimal("75")),
-            sale(
-                3,
-                qty=25,
-                account="other",
-                loss=Decimal(0),
-                ts=NOW + timedelta(days=1),
-                held_from=acquired,
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (
+                buy(1, ts=acquired),
+                sale(2, qty=75, loss=Decimal("75")),
+                sale(
+                    3,
+                    qty=25,
+                    account="other",
+                    loss=Decimal(0),
+                    ts=NOW + timedelta(days=1),
+                    held_from=acquired,
+                ),
+                sale(4, ts=NOW + timedelta(days=2)),
             ),
-            sale(4, ts=NOW + timedelta(days=2)),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert [row.qty for row in rows] == [75, 25]
     assert sum(row.qty for row in rows) == 100
@@ -423,24 +636,40 @@ def test_cmp_02_shared_capacity_does_not_reuse_retained_previously_matched_share
 
 
 def test_cmp_02_multiple_loss_sales_exhaust_replacement_capacity() -> None:
-    rows = WashSaleMatcher(registry()).adjustments(
-        (sale(1), sale(2, ts=NOW + timedelta(days=1)), buy(3, qty=150, ts=NOW + timedelta(days=2))),
-        ACCOUNTS,
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (
+                sale(1),
+                sale(2, ts=NOW + timedelta(days=1)),
+                buy(3, qty=150, ts=NOW + timedelta(days=2)),
+            ),
+            ACCOUNTS,
+        ),
     )
     assert [row.qty for row in rows] == [100, 50]
     assert [row.disallowed_loss for row in rows] == [Decimal("100"), Decimal("50")]
 
 
 def test_cmp_02_micro_loss_proportions_and_full_residual_are_exact() -> None:
-    rows = WashSaleMatcher(registry()).adjustments(
-        (
-            sale(1, qty=3, loss=Decimal("1.000001")),
-            buy(2, qty=1),
-            buy(3, qty=1),
-            buy(4, qty=1),
-            buy(5),
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (
+                sale(1, qty=3, loss=Decimal("1.000001")),
+                buy(2, qty=1),
+                buy(3, qty=1),
+                buy(4, qty=1),
+                buy(5),
+            ),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert [row.disallowed_loss for row in rows] == [
         Decimal("0.333333"),
@@ -458,13 +687,28 @@ def test_r_02_cmp_02_loss_smaller_than_micro_allocation_fails_typed() -> None:
 
 
 def test_r_04_cmp_02_ambient_decimal_precision_cannot_change_matching() -> None:
-    matcher = WashSaleMatcher(registry())
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, registry()))
     history = (sale(1, qty=3, loss=Decimal("1.000001")), buy(2, qty=2))
-    expected = matcher.adjustments(history, ACCOUNTS)
+    expected = _returned_or_assert(
+        "matcher.adjustments", bind_call(matcher.adjustments, history, ACCOUNTS)
+    )
     with localcontext() as context:
         context.prec = 2
-        assert matcher.adjustments(history, ACCOUNTS) == expected
-        assert matcher.form_8949_rows(expected)[0].gain_or_loss == 0
+        assert (
+            _returned_or_assert(
+                "matcher.adjustments", bind_call(matcher.adjustments, history, ACCOUNTS)
+            )
+            == expected
+        )
+        assert (
+            _first_row(
+                _returned_or_assert(
+                    "matcher.form_8949_rows", bind_call(matcher.form_8949_rows, expected)
+                ),
+                "result",
+            ).gain_or_loss
+            == 0
+        )
 
 
 def test_r_05_cmp_02_holding_period_tacking_uses_calendar_days_across_dst() -> None:
@@ -472,15 +716,29 @@ def test_r_05_cmp_02_holding_period_tacking_uses_calendar_days_across_dst() -> N
     acquired = datetime(2026, 10, 15, 0, 30, tzinfo=ny).astimezone(UTC)
     sold = datetime(2026, 11, 4, 0, 30, tzinfo=ny).astimezone(UTC)
     replacement = datetime(2026, 11, 5, 0, 30, tzinfo=ny).astimezone(UTC)
-    row = WashSaleMatcher(registry()).adjustments(
-        (sale(1, ts=sold, held_from=acquired), buy(2, ts=replacement)), ACCOUNTS
-    )[0]
-    assert trade_day(row.holding_period_start) == date(2026, 10, 16)
+    row = _first_row(
+        _returned_or_assert(
+            "WashSaleMatcher(registry()).adjustments",
+            bind_call(
+                _returned_or_assert(
+                    "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+                ).adjustments,
+                (sale(1, ts=sold, held_from=acquired), buy(2, ts=replacement)),
+                ACCOUNTS,
+            ),
+        ),
+        "result",
+    )
+    assert _returned_or_assert("trade_day", bind_call(trade_day, row.holding_period_start)) == date(
+        2026, 10, 16
+    )
     assert row.holding_period_start.astimezone(ny).hour == 0
 
 
 def test_r_05_cmp_02_utc_midnight_window_uses_new_york_trade_date() -> None:
-    assert trade_day(datetime(2026, 10, 2, 1, tzinfo=UTC)) == date(2026, 10, 1)
+    assert _returned_or_assert(
+        "trade_day", bind_call(trade_day, datetime(2026, 10, 2, 1, tzinfo=UTC))
+    ) == date(2026, 10, 1)
 
 
 @given(
@@ -491,11 +749,15 @@ def test_r_05_cmp_02_utc_midnight_window_uses_new_york_trade_date() -> None:
 def test_r_03_r_04_cmp_02_property_partial_matches_are_proportional_and_deterministic(
     qty: int, replacement_qty: int, loss_micro: int
 ) -> None:
-    matcher = WashSaleMatcher(registry())
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, registry()))
     loss = Decimal(loss_micro) / 1000000
     history = (sale(1, qty=qty, loss=loss), buy(2, qty=replacement_qty))
-    rows = matcher.adjustments(history, ACCOUNTS)
-    assert rows == matcher.adjustments(tuple(reversed(history)), ACCOUNTS)
+    rows = _returned_or_assert(
+        "matcher.adjustments", bind_call(matcher.adjustments, history, ACCOUNTS)
+    )
+    assert rows == _returned_or_assert(
+        "matcher.adjustments", bind_call(matcher.adjustments, tuple(reversed(history)), ACCOUNTS)
+    )
     assert sum(row.qty for row in rows) == min(qty, replacement_qty)
     expected_micro = loss_micro * min(qty, replacement_qty) // qty
     assert sum(row.disallowed_loss for row in rows) == Decimal(expected_micro) / 1000000
@@ -504,14 +766,28 @@ def test_r_03_r_04_cmp_02_property_partial_matches_are_proportional_and_determin
 
 @pytest.mark.parametrize("bad_price", [Decimal("9.001"), Decimal("NaN"), Decimal(0), 9.0, "9.00"])
 def test_r_13_cmp_02_execution_price_requires_decimal_cents(bad_price: object) -> None:
-    with pytest.raises(ValidationError):
+    raised_error: Exception | None = None
+    try:
         TradeRecord.model_validate({**buy(1).model_dump(), "price": bad_price})
+    except Exception as caught:
+        raised_error = caught
+    assert isinstance(raised_error, ValidationError), "expected ValidationError, got " + (
+        "no error" if raised_error is None else f"{type(raised_error).__name__}: {raised_error}"
+    )
 
 
 @pytest.mark.parametrize("bad_qty", [True, 1.0, "1", 0, -1])
 def test_r_01_cmp_02_quantity_is_strict_positive_integer(bad_qty: object) -> None:
-    with pytest.raises(ValidationError):
+    raised_error_2: Exception | None = None
+    try:
         TradeRecord.model_validate({**buy(1).model_dump(), "qty": bad_qty})
+    except Exception as caught:
+        raised_error_2 = caught
+    assert isinstance(raised_error_2, ValidationError), "expected ValidationError, got " + (
+        "no error"
+        if raised_error_2 is None
+        else f"{type(raised_error_2).__name__}: {raised_error_2}"
+    )
 
 
 def test_r_04_cmp_02_fractional_cent_tax_basis_is_preserved() -> None:
@@ -566,8 +842,16 @@ def test_r_02_r_05_cmp_02_tax_lot_rejects_future_unidentified_or_naive_tacking(
         acquired_at=NOW,
         cost_basis=Decimal("10.00"),
     )
-    with pytest.raises(ValidationError):
+    raised_error_3: Exception | None = None
+    try:
         TaxLot.model_validate(lot.model_copy(update=changes))
+    except Exception as caught:
+        raised_error_3 = caught
+    assert isinstance(raised_error_3, ValidationError), "expected ValidationError, got " + (
+        "no error"
+        if raised_error_3 is None
+        else f"{type(raised_error_3).__name__}: {raised_error_3}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -581,26 +865,66 @@ def test_r_02_r_05_cmp_02_tax_lot_rejects_future_unidentified_or_naive_tacking(
 def test_r_02_cmp_02_loss_sale_requires_consistent_holding_evidence(
     changes: dict[str, object],
 ) -> None:
-    with pytest.raises(ValidationError):
+    raised_error_4: Exception | None = None
+    try:
         TradeRecord.model_validate({**sale(1).model_dump(), **changes})
+    except Exception as caught:
+        raised_error_4 = caught
+    assert isinstance(raised_error_4, ValidationError), "expected ValidationError, got " + (
+        "no error"
+        if raised_error_4 is None
+        else f"{type(raised_error_4).__name__}: {raised_error_4}"
+    )
 
 
 def test_r_02_cmp_02_buy_cannot_reference_disposal_and_drip_is_buy_only() -> None:
-    with pytest.raises(ValidationError, match="acquisition reference"):
+    raised_error_5: Exception | None = None
+    try:
         TradeRecord.model_validate({**buy(1).model_dump(), "acquisition_trade_id": UUID(int=2)})
-    with pytest.raises(ValidationError, match="DRIP"):
+    except Exception as caught:
+        raised_error_5 = caught
+    assert isinstance(raised_error_5, ValidationError), "expected ValidationError, got " + (
+        "no error"
+        if raised_error_5 is None
+        else f"{type(raised_error_5).__name__}: {raised_error_5}"
+    )
+    assert re.search("acquisition reference", str(raised_error_5)), (
+        f"ValidationError message {str(raised_error_5)!r} does not match "
+        + repr("acquisition reference")
+    )
+
+    raised_error_6: Exception | None = None
+    try:
         TradeRecord.model_validate({**sale(1).model_dump(), "is_drip": True})
+    except Exception as caught:
+        raised_error_6 = caught
+    assert isinstance(raised_error_6, ValidationError), "expected ValidationError, got " + (
+        "no error"
+        if raised_error_6 is None
+        else f"{type(raised_error_6).__name__}: {raised_error_6}"
+    )
+    assert re.search("DRIP", str(raised_error_6)), (
+        f"ValidationError message {str(raised_error_6)!r} does not match " + repr("DRIP")
+    )
 
 
 @pytest.mark.parametrize("changes", [{"qty": True}, {"price": Decimal("9.001")}, {"side": "FAKE"}])
 def test_r_02_cmp_02_forged_trade_models_fail_typed(changes: dict[str, object]) -> None:
     forged = buy(1).model_copy(update=changes)
-    with pytest.raises(DataIntegrityError):
+    raised_error_7: Exception | None = None
+    try:
         WashSaleMatcher(registry()).adjustments((forged,), ACCOUNTS)
+    except Exception as caught:
+        raised_error_7 = caught
+    assert isinstance(raised_error_7, DataIntegrityError), "expected DataIntegrityError, got " + (
+        "no error"
+        if raised_error_7 is None
+        else f"{type(raised_error_7).__name__}: {raised_error_7}"
+    )
 
 
 def test_r_02_cmp_02_invalid_history_ownership_ids_and_symbol_fail_typed() -> None:
-    matcher = WashSaleMatcher(registry())
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, registry()))
     for history, accounts in (
         ((buy(1), buy(1)), ACCOUNTS),
         ((buy(1, account="unknown"),), ACCOUNTS),
@@ -608,18 +932,47 @@ def test_r_02_cmp_02_invalid_history_ownership_ids_and_symbol_fail_typed() -> No
         ((buy(1),), (*ACCOUNTS, ACCOUNTS[0])),
         ((buy(1),), (ACCOUNTS[0].model_copy(update={"tax_status": "FAKE"}),)),
     ):
-        with pytest.raises(DataIntegrityError):
+        raised_error_13: Exception | None = None
+        try:
             matcher.adjustments(history, accounts)
-    with pytest.raises(DataIntegrityError):
+        except Exception as caught:
+            raised_error_13 = caught
+        assert isinstance(raised_error_13, DataIntegrityError), (
+            "expected DataIntegrityError, got "
+            + (
+                "no error"
+                if raised_error_13 is None
+                else f"{type(raised_error_13).__name__}: {raised_error_13}"
+            )
+        )
+
+    raised_error_8: Exception | None = None
+    try:
         matcher.adjustments(cast(tuple[TradeRecord, ...], [buy(1)]), ACCOUNTS)
-    with pytest.raises(DataIntegrityError):
+    except Exception as caught:
+        raised_error_8 = caught
+    assert isinstance(raised_error_8, DataIntegrityError), "expected DataIntegrityError, got " + (
+        "no error"
+        if raised_error_8 is None
+        else f"{type(raised_error_8).__name__}: {raised_error_8}"
+    )
+
+    raised_error_9: Exception | None = None
+    try:
         matcher.adjustments((), cast(tuple[ExternalAccount, ...], list(ACCOUNTS)))
+    except Exception as caught:
+        raised_error_9 = caught
+    assert isinstance(raised_error_9, DataIntegrityError), "expected DataIntegrityError, got " + (
+        "no error"
+        if raised_error_9 is None
+        else f"{type(raised_error_9).__name__}: {raised_error_9}"
+    )
 
 
 def test_r_02_cmp_02_disposal_origin_wrong_account_missing_and_oversized_fail_typed() -> None:
     acquired = NOW - timedelta(days=5)
     original = buy(1, account="tax", ts=acquired)
-    matcher = WashSaleMatcher(registry())
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, registry()))
     for history in (
         (sale(2, origin=UUID(int=99)),),
         (original, sale(2, account="other", origin=original.trade_id)),
@@ -627,18 +980,40 @@ def test_r_02_cmp_02_disposal_origin_wrong_account_missing_and_oversized_fail_ty
         (original, sale(2, qty=101, origin=original.trade_id, held_from=acquired)),
         (original, buy(3, account="tax", ts=acquired), sale(2, held_from=acquired)),
     ):
-        with pytest.raises(DataIntegrityError):
+        raised_error_14: Exception | None = None
+        try:
             matcher.adjustments(history, ACCOUNTS)
+        except Exception as caught:
+            raised_error_14 = caught
+        assert isinstance(raised_error_14, DataIntegrityError), (
+            "expected DataIntegrityError, got "
+            + (
+                "no error"
+                if raised_error_14 is None
+                else f"{type(raised_error_14).__name__}: {raised_error_14}"
+            )
+        )
 
 
 def test_cmp_02_explicit_origin_can_supply_tacked_earlier_holding_start() -> None:
     acquired = NOW - timedelta(days=5)
     original = buy(1, account="tax", ts=acquired)
-    rows = WashSaleMatcher(registry()).adjustments(
-        (original, sale(2, held_from=OLD, origin=original.trade_id), buy(3)), ACCOUNTS
+    rows = _returned_or_assert(
+        "WashSaleMatcher(registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+            ).adjustments,
+            (original, sale(2, held_from=OLD, origin=original.trade_id), buy(3)),
+            ACCOUNTS,
+        ),
     )
-    assert rows[0].acquired_date == trade_day(acquired)
-    assert trade_day(rows[0].holding_period_start) == trade_day(OLD)
+    assert _first_row(rows, "rows").acquired_date == _returned_or_assert(
+        "trade_day", bind_call(trade_day, acquired)
+    )
+    assert _returned_or_assert(
+        "trade_day", bind_call(trade_day, _first_row(rows, "rows").holding_period_start)
+    ) == _returned_or_assert("trade_day", bind_call(trade_day, OLD))
 
 
 def test_r_02_cmp_02_registry_ingress_forgery_and_unexpected_fault_are_typed(
@@ -656,7 +1031,7 @@ def test_r_02_cmp_02_registry_ingress_forgery_and_unexpected_fault_are_typed(
 
 
 def test_r_02_cmp_02_matching_unexpected_fault_is_typed(monkeypatch: pytest.MonkeyPatch) -> None:
-    matcher = WashSaleMatcher(registry())
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, registry()))
 
     def fault(_: tuple[TradeRecord, ...]) -> dict[UUID, dict[UUID, int]]:
         raise RuntimeError("inventory failure")
@@ -689,7 +1064,9 @@ def test_r_02_cmp_02_exporter_revalidates_and_rejects_duplicate_slices() -> None
         WashSaleMatcher.form_8949_rows(
             (row.model_copy(update={"disallowed_loss": Decimal("999")}),)
         )
-    assert WashSaleMatcher.form_8949_rows(()) == ()
+    assert (
+        _returned_or_assert("form_8949_rows", bind_call(WashSaleMatcher.form_8949_rows, ())) == ()
+    )
 
 
 @pytest.mark.parametrize(
@@ -705,16 +1082,46 @@ def test_r_02_cmp_02_exporter_revalidates_and_rejects_duplicate_slices() -> None
 def test_r_02_cmp_02_wash_adjustment_internal_totals_are_checked(
     changes: dict[str, object],
 ) -> None:
-    with pytest.raises(ValidationError):
+    raised_error_10: Exception | None = None
+    try:
         WashAdjustment.model_validate({**adjustment().model_dump(), **changes})
+    except Exception as caught:
+        raised_error_10 = caught
+    assert isinstance(raised_error_10, ValidationError), "expected ValidationError, got " + (
+        "no error"
+        if raised_error_10 is None
+        else f"{type(raised_error_10).__name__}: {raised_error_10}"
+    )
 
 
 def test_r_02_cmp_02_form_8949_model_checks_totals_and_dates() -> None:
-    row = WashSaleMatcher.form_8949_rows((adjustment(),))[0]
-    with pytest.raises(ValidationError):
+    row = _first_row(
+        _returned_or_assert(
+            "form_8949_rows", bind_call(WashSaleMatcher.form_8949_rows, (adjustment(),))
+        ),
+        "result",
+    )
+    raised_error_11: Exception | None = None
+    try:
         Form8949Row.model_validate({**row.model_dump(), "gain_or_loss": Decimal("1")})
-    with pytest.raises(ValidationError):
+    except Exception as caught:
+        raised_error_11 = caught
+    assert isinstance(raised_error_11, ValidationError), "expected ValidationError, got " + (
+        "no error"
+        if raised_error_11 is None
+        else f"{type(raised_error_11).__name__}: {raised_error_11}"
+    )
+
+    raised_error_12: Exception | None = None
+    try:
         Form8949Row.model_validate({**row.model_dump(), "date_acquired": date(2030, 1, 1)})
+    except Exception as caught:
+        raised_error_12 = caught
+    assert isinstance(raised_error_12, ValidationError), "expected ValidationError, got " + (
+        "no error"
+        if raised_error_12 is None
+        else f"{type(raised_error_12).__name__}: {raised_error_12}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -784,7 +1191,19 @@ def test_cmp_02_tacked_utc_instant_at_date_limit_is_independent_of_host_timezone
             patch.setenv("TZ", "TEST-14")
             tzset()
             assert os.environ["TZ"] == "TEST-14"
-            row = WashSaleMatcher(registry()).adjustments((loss, replacement), ACCOUNTS)[0]
+            row = _first_row(
+                _returned_or_assert(
+                    "WashSaleMatcher(registry()).adjustments",
+                    bind_call(
+                        _returned_or_assert(
+                            "WashSaleMatcher", bind_call(WashSaleMatcher, registry())
+                        ).adjustments,
+                        (loss, replacement),
+                        ACCOUNTS,
+                    ),
+                ),
+                "result",
+            )
             assert row.holding_period_start == last_instant
             assert row.holding_period_start.tzinfo is UTC
             assert row.disallowed_loss == Decimal("1") and row.adjusted_basis == Decimal("11")
@@ -793,8 +1212,16 @@ def test_cmp_02_tacked_utc_instant_at_date_limit_is_independent_of_host_timezone
 
 
 def test_cmp_02_accepted_padded_loss_keeps_its_existing_wash_audit_identity() -> None:
-    row = WashSaleMatcher._adjustment(
-        sale(1), buy(2), 1, Decimal("1." + "0" * 120), {"other": TaxStatus.TAXABLE}
+    row = _returned_or_assert(
+        "_adjustment",
+        bind_call(
+            WashSaleMatcher._adjustment,
+            sale(1),
+            buy(2),
+            1,
+            Decimal("1." + "0" * 120),
+            {"other": TaxStatus.TAXABLE},
+        ),
     )
     assert (row.proceeds, row.cost_basis, row.disallowed_loss, row.adjusted_basis) == (
         Decimal("9"),
@@ -818,7 +1245,12 @@ def test_cmp_02_accepted_padded_8949_slice_keeps_its_existing_audit_identity() -
             }
         )
     )
-    row = WashSaleMatcher.form_8949_rows((evidence,))[0]
+    row = _first_row(
+        _returned_or_assert(
+            "form_8949_rows", bind_call(WashSaleMatcher.form_8949_rows, (evidence,))
+        ),
+        "result",
+    )
     assert (row.proceeds, row.cost_basis, row.adjustment, row.gain_or_loss) == (
         Decimal("900"),
         Decimal("1000"),

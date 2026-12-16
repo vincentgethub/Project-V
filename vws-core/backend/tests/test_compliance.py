@@ -675,7 +675,10 @@ def test_CMP_01_CMP_02_share_capacity_is_shared_across_multiple_loss_sales(
         trade(2, side=Side.SELL, days=-1, qty=5, loss="100"),
     )
     replacement = trade(3, days=0, qty=6, account="other")
-    rows = engine.wash_adjustments((*losses, replacement), ACCOUNTS)
+    rows = _returned_or_assert(
+        "engine.wash_adjustments",
+        bind_call(engine.wash_adjustments, (*losses, replacement), ACCOUNTS),
+    )
     assert [row.qty for row in rows] == [5, 1]
     assert [row.disallowed_loss for row in rows] == [Decimal("50"), Decimal("20")]
     assert sum(row.qty for row in rows) == replacement.qty
@@ -690,7 +693,9 @@ def test_CMP_02_61_day_window_partial_lots_basis_tacking_and_8949(engine: Compli
         trade(3, days=30, qty=3, price="80"),
         trade(4, days=31, qty=10),
     )
-    rows = engine.wash_adjustments(records, ACCOUNTS)
+    rows = _returned_or_assert(
+        "engine.wash_adjustments", bind_call(engine.wash_adjustments, records, ACCOUNTS)
+    )
     assert [row.qty for row in rows] == [2, 3]
     assert [row.disallowed_loss for row in rows] == [Decimal("20"), Decimal("30")]
     assert [row.adjusted_basis for row in rows] == [Decimal("210"), Decimal("270")]
@@ -711,21 +716,30 @@ def test_CMP_02_61_day_window_partial_lots_basis_tacking_and_8949(engine: Compli
 def test_CMP_01_ira_roth_replacement_does_not_adjust_retirement_basis(
     engine: ComplianceEngine, account: str
 ) -> None:
-    rows = engine.wash_adjustments(
-        (trade(1, side=Side.SELL, loss="100"), trade(2, days=0, qty=2, account=account)), ACCOUNTS
+    rows = _returned_or_assert(
+        "engine.wash_adjustments",
+        bind_call(
+            engine.wash_adjustments,
+            (trade(1, side=Side.SELL, loss="100"), trade(2, days=0, qty=2, account=account)),
+            ACCOUNTS,
+        ),
     )
     assert rows[0].permanent_loss and rows[0].adjusted_basis is None
     assert rows[0].disallowed_loss == Decimal("20")
 
 
 def test_CMP_02_fractional_loss_allocation_reconciles_exact_total(engine: ComplianceEngine) -> None:
-    rows = engine.wash_adjustments(
-        (
-            trade(1, side=Side.SELL, qty=3, loss="1"),
-            trade(2, days=0, qty=1),
-            trade(3, days=0, qty=2),
+    rows = _returned_or_assert(
+        "engine.wash_adjustments",
+        bind_call(
+            engine.wash_adjustments,
+            (
+                trade(1, side=Side.SELL, qty=3, loss="1"),
+                trade(2, days=0, qty=1),
+                trade(3, days=0, qty=2),
+            ),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert [row.disallowed_loss for row in rows] == [Decimal("0.333333"), Decimal("0.666667")]
     assert sum((row.disallowed_loss for row in rows), Decimal(0)) == Decimal(1)
@@ -1160,14 +1174,18 @@ def test_R_03_compliance_is_deterministic(engine: ComplianceEngine) -> None:
 
 
 def test_CMP_02_exhausted_replacement_shares_are_not_reused(engine: ComplianceEngine) -> None:
-    rows = engine.wash_adjustments(
-        (
-            trade(1, side=Side.SELL, days=-2, qty=5, loss="50"),
-            trade(2, side=Side.SELL, days=-1, qty=5, loss="100"),
-            trade(3, days=0, qty=5),
-            trade(4, days=0, qty=1),
+    rows = _returned_or_assert(
+        "engine.wash_adjustments",
+        bind_call(
+            engine.wash_adjustments,
+            (
+                trade(1, side=Side.SELL, days=-2, qty=5, loss="50"),
+                trade(2, side=Side.SELL, days=-1, qty=5, loss="100"),
+                trade(3, days=0, qty=5),
+                trade(4, days=0, qty=1),
+            ),
+            ACCOUNTS,
         ),
-        ACCOUNTS,
     )
     assert [(row.loss_trade_id, row.replacement_trade_id, row.qty) for row in rows] == [
         (uid(1), uid(3), 5),

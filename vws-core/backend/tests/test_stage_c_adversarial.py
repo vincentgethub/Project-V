@@ -4,8 +4,11 @@ Fixtures are authored here, independently of implementation test helpers. Tax
 goldens use the public IRS Publication 550 partial-replacement example.
 """
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
+from functools import partial as bind_call
+from typing import TypeVar, cast
 from uuid import UUID
 
 import pytest
@@ -78,6 +81,21 @@ def _registry() -> InstrumentRegistry:
         ),
         identical_groups={"OPERATOR_ATTESTED": ("AAPL", "MSFT")},
     )
+
+
+_T = TypeVar("_T")
+
+
+def _returned_or_assert(label: str, thunk: Callable[[], _T]) -> _T:
+    """A tax-lot call that is expected to return must fail by assertion, not by raising."""
+    result: _T | None = None
+    error: Exception | None = None
+    try:
+        result = thunk()
+    except Exception as caught:
+        error = caught
+    assert error is None, f"{label} raised {type(error).__name__}: {error}"
+    return cast(_T, result)
 
 
 @pytest.fixture(scope="module")
@@ -345,13 +363,18 @@ def test_CMP_02_IRS_partial_replacement_golden(engine: ComplianceEngine) -> None
         acquired_at=original.ts,
         acquisition_id=original.trade_id,
     )
-    matcher = WashSaleMatcher(engine.registry)
-    matches = matcher.adjustments((original, first, second, sale), ACCOUNTS)
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, engine.registry))
+    matches = _returned_or_assert(
+        "matcher.adjustments",
+        bind_call(matcher.adjustments, (original, first, second, sale), ACCOUNTS),
+    )
     assert [(row.qty, row.disallowed_loss, row.adjusted_basis) for row in matches] == [
         (50, Decimal("500"), Decimal("3250")),
         (25, Decimal("250"), Decimal("1375")),
     ]
-    exported = matcher.form_8949_rows(matches)
+    exported = _returned_or_assert(
+        "matcher.form_8949_rows", bind_call(matcher.form_8949_rows, matches)
+    )
     assert all(row.code == "W" and row.adjustment > 0 for row in exported)
     assert sum((row.proceeds for row in exported), Decimal(0)) == Decimal("3000")
     assert sum((row.cost_basis for row in exported), Decimal(0)) == Decimal("3750")
@@ -374,7 +397,19 @@ def test_CMP_02_original_shares_sold_cannot_replace_themselves(engine: Complianc
         acquired_at=buy.ts,
         acquisition_id=buy.trade_id,
     )
-    assert WashSaleMatcher(engine.registry).adjustments((buy, sale), ACCOUNTS) == ()
+    assert (
+        _returned_or_assert(
+            "WashSaleMatcher(engine.registry).adjustments",
+            bind_call(
+                _returned_or_assert(
+                    "WashSaleMatcher", bind_call(WashSaleMatcher, engine.registry)
+                ).adjustments,
+                (buy, sale),
+                ACCOUNTS,
+            ),
+        )
+        == ()
+    )
 
 
 def test_CMP_02_Form_8949_actual_acquisition_is_separate_from_prior_tacking(
@@ -392,12 +427,17 @@ def test_CMP_02_Form_8949_actual_acquisition_is_separate_from_prior_tacking(
         acquisition_id=original.trade_id,
     )
     replacement = _trade(3, date(2026, 9, 22), qty=10, account="other")
-    matcher = WashSaleMatcher(engine.registry)
-    matches = matcher.adjustments((original, sale, replacement), ACCOUNTS)
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, engine.registry))
+    matches = _returned_or_assert(
+        "matcher.adjustments",
+        bind_call(matcher.adjustments, (original, sale, replacement), ACCOUNTS),
+    )
     assert len(matches) == 1
     assert matches[0].holding_period_start == datetime(2026, 1, 2, 17, 0, tzinfo=UTC)
     assert matches[0].acquired_date == date(2026, 9, 20)
-    assert matcher.form_8949_rows(matches)[0].date_acquired == date(2026, 9, 20)
+    assert _returned_or_assert(
+        "matcher.form_8949_rows", bind_call(matcher.form_8949_rows, matches)
+    )[0].date_acquired == date(2026, 9, 20)
 
 
 def test_R_02_CMP_02_equal_timestamps_do_not_make_uuid_order_tax_evidence(
@@ -414,7 +454,19 @@ def test_R_02_CMP_02_equal_timestamps_do_not_make_uuid_order_tax_evidence(
         acquired_at=buy.ts,
         acquisition_id=buy.trade_id,
     )
-    assert WashSaleMatcher(engine.registry).adjustments((sale, buy), ACCOUNTS) == ()
+    assert (
+        _returned_or_assert(
+            "WashSaleMatcher(engine.registry).adjustments",
+            bind_call(
+                _returned_or_assert(
+                    "WashSaleMatcher", bind_call(WashSaleMatcher, engine.registry)
+                ).adjustments,
+                (sale, buy),
+                ACCOUNTS,
+            ),
+        )
+        == ()
+    )
 
 
 def test_R_02_CMP_02_equal_timestamps_without_origin_fail_closed(
@@ -442,7 +494,19 @@ def test_CMP_02_disposed_cross_account_replacement_has_no_capacity(
         acquisition_id=buy.trade_id,
     )
     loss = _trade(3, date(2026, 9, 20), side=Side.SELL, loss="100")
-    assert WashSaleMatcher(engine.registry).adjustments((buy, sold, loss), ACCOUNTS) == ()
+    assert (
+        _returned_or_assert(
+            "WashSaleMatcher(engine.registry).adjustments",
+            bind_call(
+                _returned_or_assert(
+                    "WashSaleMatcher", bind_call(WashSaleMatcher, engine.registry)
+                ).adjustments,
+                (buy, sold, loss),
+                ACCOUNTS,
+            ),
+        )
+        == ()
+    )
 
 
 def test_CMP_01_CMP_02_overlapping_losses_share_capacity_and_exact_money(
@@ -451,8 +515,11 @@ def test_CMP_01_CMP_02_overlapping_losses_share_capacity_and_exact_money(
     first = _trade(1, date(2026, 9, 10), side=Side.SELL, qty=100, loss="200")
     second = _trade(2, date(2026, 9, 11), side=Side.SELL, qty=100, loss="200")
     replacement = _trade(3, date(2026, 9, 12), qty=150, price="90", account="other")
-    matcher = WashSaleMatcher(engine.registry)
-    matches = matcher.adjustments((first, second, replacement), ACCOUNTS)
+    matcher = _returned_or_assert("WashSaleMatcher", bind_call(WashSaleMatcher, engine.registry))
+    matches = _returned_or_assert(
+        "matcher.adjustments",
+        bind_call(matcher.adjustments, (first, second, replacement), ACCOUNTS),
+    )
     assert [(row.qty, row.disallowed_loss) for row in matches] == [
         (100, Decimal("200")),
         (50, Decimal("100")),
@@ -460,7 +527,13 @@ def test_CMP_01_CMP_02_overlapping_losses_share_capacity_and_exact_money(
     assert sum(row.qty for row in matches) == replacement.qty
     with localcontext() as context:
         context.prec = 2
-        assert matcher.adjustments((replacement, second, first), ACCOUNTS) == matches
+        assert (
+            _returned_or_assert(
+                "matcher.adjustments",
+                bind_call(matcher.adjustments, (replacement, second, first), ACCOUNTS),
+            )
+            == matches
+        )
 
 
 @pytest.mark.parametrize("account", ["ira", "roth"])
@@ -469,7 +542,16 @@ def test_CMP_01_IRA_disallowed_loss_never_increases_retirement_basis(
 ) -> None:
     loss = _trade(1, date(2026, 9, 10), side=Side.SELL, loss="100")
     replacement = _trade(2, date(2026, 9, 11), qty=5, account=account)
-    matches = WashSaleMatcher(engine.registry).adjustments((loss, replacement), ACCOUNTS)
+    matches = _returned_or_assert(
+        "WashSaleMatcher(engine.registry).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, engine.registry)
+            ).adjustments,
+            (loss, replacement),
+            ACCOUNTS,
+        ),
+    )
     assert len(matches) == 1
     assert matches[0].disallowed_loss == Decimal("50")
     assert matches[0].permanent_loss
@@ -483,7 +565,16 @@ def test_CMP_01_CMP_02_partial_share_allocation_never_disallows_unmatched_loss(
 ) -> None:
     loss = _trade(1, date(2026, 9, 10), side=Side.SELL, qty=loss_shares, loss=str(loss_shares))
     replacement = _trade(2, date(2026, 9, 11), qty=replacement_shares, account="other")
-    matches = WashSaleMatcher(_registry()).adjustments((loss, replacement), ACCOUNTS)
+    matches = _returned_or_assert(
+        "WashSaleMatcher(_registry()).adjustments",
+        bind_call(
+            _returned_or_assert(
+                "WashSaleMatcher", bind_call(WashSaleMatcher, _registry())
+            ).adjustments,
+            (loss, replacement),
+            ACCOUNTS,
+        ),
+    )
     expected = min(loss_shares, replacement_shares)
     assert sum(row.qty for row in matches) == expected
     assert sum((row.disallowed_loss for row in matches), Decimal(0)) == Decimal(expected)
