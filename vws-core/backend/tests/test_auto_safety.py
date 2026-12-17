@@ -1,10 +1,10 @@
 """AX-30/31: entry faults preserve only independently provable held protection."""
 
 import signal
-from collections.abc import Iterator
+from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypeVar, cast
 from uuid import uuid4
 
 import pytest
@@ -15,6 +15,19 @@ from backend.tests.test_auto_execution import AUTO, FakeTradingClient, executor,
 from backend.tests.test_swarm_and_callbacks import Harness, deliver, make_research_harness
 
 harness = make_research_harness
+_T = TypeVar("_T")
+
+
+async def _awaited_or_assert(label: str, pending: Awaitable[_T]) -> _T:
+    """An executor step that is expected to return must fail by assertion, not by raising."""
+    result: _T | None = None
+    error: Exception | None = None
+    try:
+        result = await pending
+    except Exception as caught:
+        error = caught
+    assert error is None, f"{label} raised {type(error).__name__}: {error}"
+    return cast(_T, result)
 
 
 async def offline_raise_approval(harness: Harness, built: Any, entry: Any) -> Any:
@@ -1421,7 +1434,7 @@ async def test_AX_27_repair_audit_replay_scopes_accounts_and_refuses_unverifiabl
         harness.state.ledger.append(SecurityEvent, kind="PROTECTION_REPAIR", detail=detail)
         if fault == "foreign_account":
             assert built._protection_repairs() == ()
-            await built.reconcile()
+            await _awaited_or_assert("reconcile", built.reconcile())
             assert harness.state.current() == SystemState.RUNNING and built.modes.entries_enabled
         else:
             with pytest.raises(ReconciliationError) as caught:

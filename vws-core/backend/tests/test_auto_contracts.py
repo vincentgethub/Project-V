@@ -4,9 +4,10 @@ import asyncio
 import copy
 import re
 import ssl
+from collections.abc import Awaitable
 from datetime import timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypeVar, cast
 from uuid import uuid4
 
 import pytest
@@ -1321,6 +1322,21 @@ async def test_AX_foreign_manual_broker_order_has_exact_reconciliation_refusal(
         await built.close()
 
 
+_T = TypeVar("_T")
+
+
+async def _awaited_or_assert(label: str, pending: Awaitable[_T]) -> _T:
+    """An executor step that is expected to return must fail by assertion, not by raising."""
+    result: _T | None = None
+    error: Exception | None = None
+    try:
+        result = await pending
+    except Exception as caught:
+        error = caught
+    assert error is None, f"{label} raised {type(error).__name__}: {error}"
+    return cast(_T, result)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
 @pytest.mark.parametrize("event", ["partial_fill", "canceled", "rejected"])
@@ -1350,7 +1366,10 @@ async def test_AX_trade_stream_accepts_each_real_entry_event_without_false_halt(
         stream = ManagedTradingStream(
             built, EgressPolicy(build_allowlist(mode="AUTO_PAPER"), h.state.ledger), capture
         )
-        await stream._update({"stream": "trade_updates", "data": {"event": event, "order": parent}})
+        await _awaited_or_assert(
+            "stream._update",
+            stream._update({"stream": "trade_updates", "data": {"event": event, "order": parent}}),
+        )
         assert captures == [event] and h.state.current() == SystemState.RUNNING
         assert len(client.posts) == (2 if event == "partial_fill" else 1)
         assert sum(row["side"] == "buy" for row in client.posts) == 1

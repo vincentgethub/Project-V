@@ -1,9 +1,11 @@
 """AX-24..31: protected recovery, fixed exits, capped shares and bounded attempts."""
 
+import re
 from collections.abc import Awaitable
+from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
-from typing import TypeVar, cast
+from typing import Generic, TypeVar, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -46,6 +48,32 @@ async def _awaited_or_assert(label: str, pending: Awaitable[_T]) -> _T:
         error = caught
     assert error is None, f"{label} raised {type(error).__name__}: {error}"
     return cast(_T, result)
+
+
+_E = TypeVar("_E", bound=Exception)
+
+
+@dataclass(frozen=True)
+class _Raised(Generic[_E]):
+    value: _E
+
+
+async def _raises_or_assert(
+    expected: type[_E], pending: Awaitable[object], match: str | None = None
+) -> _Raised[_E]:
+    """A refusal must fail by assertion when it is missing or of another type (pytest.raises semantics)."""
+    error: Exception | None = None
+    try:
+        await pending
+    except Exception as caught:
+        error = caught
+    assert error is not None, f"DID NOT RAISE {expected.__name__}"
+    assert isinstance(error, expected), (
+        f"expected {expected.__name__}, got {type(error).__name__}: {error}"
+    )
+    if match is not None:
+        assert re.search(match, str(error)) is not None, f"{match!r} not found in {str(error)!r}"
+    return _Raised(error)
 
 
 @pytest.mark.asyncio
@@ -109,7 +137,7 @@ async def test_AX_29_completed_broker_cancel_and_repeated_event_keep_bounded_exi
                     filled_at=harness.clock.now(),
                 )
             )
-            await built.monitor()
+            await _awaited_or_assert("monitor", built.monitor())
             assert built._protection_repairs() == () and built.modes.entries_enabled
             assert len(client.posts) == 4
             assert_paper_shares_protected(harness, client)
@@ -513,18 +541,15 @@ async def test_AX_29_unknown_exit_is_never_retried_or_overlapped_by_a_stop(
     entry = next(row for row in built._instructions() if row.role == "ENTRY")
     refresh_quotes(harness, suspect=True)
     client.failure = "ambiguous-missing"
-    with pytest.raises(ReconciliationError) as first:
-        await built._exit_step(entry, entry.qty)
+    first = await _raises_or_assert(ReconciliationError, built._exit_step(entry, entry.qty))
     assert type(first.value) is ReconciliationError
     assert str(first.value) == "An unknown sell outcome prevents a conflicting stop or replacement"
     assert harness.state.current() == SystemState.HALTED
     assert len(client.posts) == 2
-    with pytest.raises(ReconciliationError) as retry:
-        await built._exit_step(entry, entry.qty)
+    retry = await _raises_or_assert(ReconciliationError, built._exit_step(entry, entry.qty))
     assert type(retry.value) is ReconciliationError
     assert str(retry.value) == "Pending exit outcome is unverifiable; no retry"
-    with pytest.raises(ReconciliationError) as protection:
-        await built._ensure_stop(entry, entry.qty)
+    protection = await _raises_or_assert(ReconciliationError, built._ensure_stop(entry, entry.qty))
     assert type(protection.value) is ReconciliationError
     assert str(protection.value) == "Unconfirmed sell outcome prevents overlapping stop coverage"
     assert len(client.posts) == 2
@@ -582,8 +607,7 @@ async def test_AX_29_failed_exit_restores_broker_stop_without_another_entry(
     if fault == "quote_expired":
         monkeypatch.setattr(built.worker.bucket, "acquire", expire_after_intent)
     error_type = OrderRejectedError if fault == "rejected" else EntryAdmissionRevoked
-    with pytest.raises(error_type) as caught:
-        await built._exit_step(entry, entry.qty)
+    caught = await _raises_or_assert(error_type, built._exit_step(entry, entry.qty))
     assert type(caught.value) is error_type
     assert str(caught.value) == (
         "Broker rejected the order; client-ID lookup confirmed no order"
@@ -744,11 +768,14 @@ async def test_AX_29_uncaptured_entry_cannot_authorize_a_held_exit(
     built = executor(harness, client)
     await built.enter(alert.proposal_id)
     entry = next(row for row in built._instructions() if row.role == "ENTRY")
-    with pytest.raises(ReconciliationError) as caught:
+
+    async def held_basis_or_exit() -> None:
         if operation == "held_basis":
             built._held_entry(entry)
         else:
             await built._exit_step(entry, 1)
+
+    caught = await _raises_or_assert(ReconciliationError, held_basis_or_exit())
     assert type(caught.value) is ReconciliationError
     assert str(caught.value) == (
         "EX: held entry lacks its original approval or captured fills"
