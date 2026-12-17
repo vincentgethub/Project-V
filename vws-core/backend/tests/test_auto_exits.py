@@ -310,6 +310,83 @@ async def test_EX_03_close_above_ema_keeps_next_session_protection_without_an_ex
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_EX_03_close_below_ema_at_next_session_open_records_signal_and_exits(
+    harness: Harness,
+) -> None:
+    import json
+
+    from backend.core.database import SecurityEvent
+    from backend.execution.exit_variants import HeldEntry, HeldExitObservation
+    from backend.notifications.callbacks import FreshInputs
+    from backend.tests.test_v_execution import variant
+
+    variant(harness, "TRAIL_EMA20")
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    observed: list[HeldExitObservation] = []
+
+    async def observation(entry: HeldEntry, fresh: FreshInputs) -> HeldExitObservation:
+        day = built.calendar.last_completed_session(harness.clock.now() - timedelta(minutes=30))
+        result = HeldExitObservation(
+            entry=entry,
+            session=day,
+            known_at=built.calendar.session_close(day) + timedelta(minutes=30),
+            history_sha256="a" * 64,
+            close=Decimal(100),
+            ema20=Decimal(101),
+            atr14=Decimal(2),
+            verified_peak=entry.entry_limit + (entry.entry_limit - entry.initial_stop),
+        )
+        observed.append(result)
+        return result
+
+    built.held_exit_observation = observation
+    try:
+        await built.enter(alert.proposal_id)
+        parent, _ = await fill_entry(harness, client, built)
+        day = built.calendar.add_sessions(harness.clock.now().date(), 1)
+        # Boundary: the first instant of the session after the signal session exits.
+        harness.clock.current = built.calendar.session_open(day)
+        refresh_quotes(harness)
+        await _awaited_or_assert("monitor", built.monitor())
+        assert len(observed) == 1
+        signal = observed[0]
+        assert signal.ema_signal is True
+        assert built.calendar.add_sessions(signal.session, 1) == day
+        assert harness.clock.now() == built.calendar.session_open(day)
+        with Session(harness.state.engine) as session:
+            events = tuple(
+                session.scalars(
+                    select(SecurityEvent).where(SecurityEvent.kind == "HELD_EXIT_SIGNAL")
+                )
+            )
+            cycles = tuple(
+                session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "AUTO_EXIT_CYCLE")
+                    .order_by(SecurityEvent.seq)
+                )
+            )
+        assert len(events) == 1
+        assert events[0].kind == "HELD_EXIT_SIGNAL"
+        detail = events[0].detail
+        assert detail == signal.model_dump(mode="json")
+        assert json.loads(json.dumps(detail)) == detail
+        assert detail["session"] == signal.session.isoformat()
+        assert HeldExitObservation.recorded(detail) == signal
+        assert [event.detail["state"] for event in cycles] == ["ACTIVE"]
+        assert cycles[0].detail["reason"] == "EMA20"
+        assert len(client.posts) == 2
+        assert client.posts[-1]["side"] == "sell" and client.posts[-1]["type"] == "limit"
+        assert client.posts[-1]["qty"] == parent["qty"]
+        harness.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
 @pytest.mark.parametrize("state", ["unknown", "refused", "failed_cycle", "activity_lag"])
 async def test_AX_29_restart_resolves_exit_journal_only_from_fresh_broker_proof(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, state: str
@@ -1016,6 +1093,72 @@ async def test_AX_29_completed_exit_closes_cycle_without_quotes_or_another_sell(
     assert harness.state.current() == SystemState.RUNNING
     harness.state.ledger.verify_chain()
     await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_flat_active_cycle_completes_with_one_routine_notice_and_no_exit_work(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.core.database import SecurityEvent
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    notices: list[tuple[str, bool, UUID]] = []
+
+    async def record(text: str, urgent: bool, order_id: UUID) -> None:
+        notices.append((text, urgent, order_id))
+
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(harness, client, built)
+        refresh_quotes(harness, suspect=True)
+        await _awaited_or_assert("monitor", built.monitor())
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        assert entry.symbol == "NVDA"
+        raw = client.orders[client.posts[-1]["client_order_id"]]
+        raw["filled_qty"], raw["status"] = raw["qty"], "filled"
+        client.positions.clear()
+        built.observe_fill(
+            ObservedFill(
+                account_id="offline-paper",
+                broker_fill_id="flat-active-cycle-exit",
+                broker_order_id=UUID(raw["id"]),
+                symbol="NVDA",
+                side=Side.SELL,
+                qty=int(raw["qty"]),
+                price=Decimal(raw["limit_price"]),
+                filled_at=harness.clock.now(),
+            )
+        )
+        posts = len(client.posts)
+        monkeypatch.setattr(built, "_trade_notice", record)
+        exiting = await _awaited_or_assert("exit step", built._exit_step(entry, 0))
+        assert exiting is False
+        assert len(notices) == 1
+        text, urgent, order_id = notices[0]
+        assert text == "PAPER · NVDA exit completed; no held shares remain."
+        assert urgent is False
+        assert order_id == entry.order_id
+        with Session(harness.state.engine) as session:
+            cycles = tuple(
+                session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "AUTO_EXIT_CYCLE")
+                    .order_by(SecurityEvent.seq)
+                )
+            )
+        assert [event.detail["state"] for event in cycles] == ["ACTIVE", "DONE"]
+        assert cycles[0].detail["cycle_id"] == cycles[1].detail["cycle_id"]
+        again = await _awaited_or_assert("exit step", built._exit_step(entry, 0))
+        assert again is False
+        assert len(notices) == 1
+        assert len(client.posts) == posts
+        harness.state.ledger.verify_chain()
+    finally:
+        await built.close()
 
 
 @pytest.mark.asyncio
