@@ -4676,7 +4676,7 @@ async def test_AX_30_monitor_faults_cancel_remainders_and_preserve_verified_stop
         built.portfolio = portfolio
         if fault == "marks":
             monkeypatch.setattr(built.risk, "marks", None)
-    await built.monitor()
+    await _awaited_or_assert("monitor", built.monitor())
     expected = SystemState.RUNNING if fault == "pause" else SystemState.HALTED
     assert harness.state.current() == expected
     if fault == "pause":
