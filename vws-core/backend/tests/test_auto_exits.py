@@ -1336,6 +1336,663 @@ async def test_AX_29_exit_notices_keep_exact_text_urgency_binding_and_step_resul
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_hard_event_exit_uses_entry_identity_and_starts_once_per_event(
+    harness: Harness,
+) -> None:
+    from collections.abc import Iterator
+    from datetime import UTC, datetime
+    from typing import Literal
+
+    from backend.core.database import ExecutionFillRecord
+    from backend.execution.storage import exit_cycles
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    calls: list[tuple[str, datetime]] = []
+    events: Iterator[tuple[Literal["DELIST", "DILUTION"], str]] = iter(
+        [("DELIST", "a" * 64), ("DILUTION", "b" * 64), ("DILUTION", "b" * 64)]
+    )
+
+    def realtime_exit(
+        symbol: str, first_fill: datetime
+    ) -> tuple[Literal["DELIST", "DILUTION"], str]:
+        calls.append((symbol, first_fill))
+        return next(events)
+
+    async def cancel_exit_and_fail_cycle(managed: ExecutionOrderRecord) -> None:
+        exits = tuple(row for row in built._instructions() if row.role == "EXIT")
+        broker = await built._read_bound(exits[-1])
+        assert broker is not None
+        await built._cancel_confirmed(exits[-1], broker)
+        await _awaited_or_assert("stop restore", built._ensure_stop(managed, managed.qty))
+        with Session(h.state.engine) as session:
+            cycle = exit_cycles(session)[-1]
+        built._cycle_event(cycle, "FAILED")
+
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        with Session(h.state.engine) as session:
+            fills = tuple(
+                session.scalars(
+                    select(ExecutionFillRecord).where(
+                        ExecutionFillRecord.execution_order_id == entry.id
+                    )
+                )
+            )
+        assert len(fills) == 1
+        first_fill = fills[0].filled_at
+        if first_fill.tzinfo is None:
+            first_fill = first_fill.replace(tzinfo=UTC)
+        refresh_quotes(h)
+        built.realtime_exit = realtime_exit
+        started = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+        assert started is True
+        assert calls == [(entry.symbol, first_fill)]
+        await cancel_exit_and_fail_cycle(entry)
+        with Session(h.state.engine) as session:
+            cycles = tuple(row for row in exit_cycles(session) if row.entry_id == entry.id)
+        assert [(row.reason, row.state) for row in cycles] == [
+            ("DELIST", "ACTIVE"),
+            ("DELIST", "FAILED"),
+        ]
+        # A different hard event after an earlier, different event still starts a cycle.
+        started = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+        assert started is True
+        await cancel_exit_and_fail_cycle(entry)
+        with Session(h.state.engine) as session:
+            cycles = tuple(row for row in exit_cycles(session) if row.entry_id == entry.id)
+        assert [(row.reason, row.state) for row in cycles] == [
+            ("DELIST", "ACTIVE"),
+            ("DELIST", "FAILED"),
+            ("DILUTION", "ACTIVE"),
+            ("DILUTION", "FAILED"),
+        ]
+        posts = len(client.posts)
+        # The same hard event is never restarted for this held entry.
+        repeated = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+        assert repeated is False
+        assert len(client.posts) == posts
+        assert calls == [(entry.symbol, first_fill)] * 3
+        with Session(h.state.engine) as session:
+            cycles = tuple(row for row in exit_cycles(session) if row.entry_id == entry.id)
+        assert len({row.cycle_id for row in cycles}) == 2
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("case", ["missing_position", "qty_above_broker", "qty_below_held"])
+async def test_AX_29_exit_refuses_unverified_held_shares_and_restores_exact_stop(
+    harness: Harness, case: str
+) -> None:
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        assert entry.qty >= 2
+        refresh_quotes(h, suspect=True)
+        qty = entry.qty
+        if case == "missing_position":
+            client.positions.clear()
+        elif case == "qty_above_broker":
+            client.positions[0]["qty"] = str(entry.qty - 1)
+        else:
+            qty = entry.qty - 1
+        caught = await _raises_or_assert(ReconciliationError, built._exit_step(entry, qty))
+        assert type(caught.value) is ReconciliationError
+        # With no verified broker shares the refusal itself cannot restore a stop,
+        # so the monitor fails closed; with broker shares present it reports the refusal.
+        assert str(caught.value) == (
+            "Exit would exceed verified held broker shares"
+            if case == "qty_below_held"
+            else "Journaled protection and old-level restoration could not be confirmed; HALTED"
+        )
+        root: BaseException = caught.value
+        while root.__context__ is not None:
+            root = root.__context__
+        assert type(root) is ReconciliationError
+        assert str(root) == "Exit would exceed verified held broker shares"
+        assert not [row for row in built._instructions() if row.role == "EXIT"]
+        assert not [row for row in client.posts if row["type"] == "limit" and row["side"] == "sell"]
+        if case == "qty_below_held":
+            stops = [row for row in client.posts if row["type"] == "stop" and row["side"] == "sell"]
+            assert stops and stops[-1]["qty"] == client.positions[0]["qty"] == str(entry.qty)
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("quote_age", ["exact_limit", "one_second_past"])
+async def test_AX_29_exit_guard_accepts_quote_at_stale_limit_and_refuses_later_change(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, quote_age: str
+) -> None:
+    from backend.core.errors import EntryAdmissionRevoked
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        refresh_quotes(h, suspect=True)
+        acquire = built.worker.bucket.acquire
+        changed = False
+
+        async def advance_after_intent() -> None:
+            nonlocal changed
+            with Session(h.state.engine) as session:
+                exit_intent = session.scalar(
+                    select(ExecutionOrderRecord).where(ExecutionOrderRecord.role == "EXIT")
+                )
+            if exit_intent is not None and not changed:
+                changed = True
+                seconds = h.settings.stale_quote_seconds + (quote_age == "one_second_past")
+                h.clock.current += timedelta(seconds=seconds)
+            await acquire()
+
+        monkeypatch.setattr(built.worker.bucket, "acquire", advance_after_intent)
+        if quote_age == "exact_limit":
+            started = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+            assert started is True
+            assert changed
+            sell = client.posts[-1]
+            assert sell["side"] == "sell" and sell["type"] == "limit"
+            assert sell["qty"] == str(entry.qty)
+        else:
+            caught = await _raises_or_assert(
+                EntryAdmissionRevoked, built._exit_step(entry, entry.qty)
+            )
+            assert type(caught.value) is EntryAdmissionRevoked
+            assert str(caught.value) == (
+                "Exit quantity, session or quote changed before physical request"
+            )
+            assert not [
+                row for row in client.posts if row["type"] == "limit" and row["side"] == "sell"
+            ]
+            repair = client.orders[client.posts[-1]["client_order_id"]]
+            assert repair["type"] == "stop" and repair["qty"] == str(entry.qty)
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_unfilled_exit_restores_stop_for_every_held_share_after_four_attempts(
+    harness: Harness,
+) -> None:
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        refresh_quotes(h, suspect=True)
+        await _awaited_or_assert("monitor", built.monitor())
+        for _ in range(4):
+            h.clock.current += timedelta(minutes=2)
+            refresh_quotes(h, suspect=True)
+            await _awaited_or_assert("monitor", built.monitor())
+        restored = client.orders[client.posts[-1]["client_order_id"]]
+        assert restored["type"] == "stop" and restored["status"] == "new"
+        assert restored["qty"] == str(entry.qty) == client.positions[0]["qty"]
+        suffixes = [
+            row.client_order_id.rsplit("-", 1)[1]
+            for row in built._instructions()
+            if row.role == "EXIT"
+        ]
+        assert suffixes == ["1", "2", "3", "4"]
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_rejected_exit_restores_stop_for_every_held_share(
+    harness: Harness,
+) -> None:
+    from backend.execution.alpaca_executor import ExactLimit, ExactStop
+
+    class RejectExitOnce(FakeTradingClient):
+        def _submit_paper(self, order_data: ExactLimit | ExactStop) -> dict[str, object]:
+            assert order_data.side is not None
+            if order_data.side.value == "sell" and order_data.type.value == "limit":
+                self.failure = "reject"
+            try:
+                return super()._submit_paper(order_data)
+            finally:
+                self.failure = None
+
+    h = harness
+    alert = await deliver(h)
+    client = RejectExitOnce(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        refresh_quotes(h, suspect=True)
+        caught = await _raises_or_assert(OrderRejectedError, built._exit_step(entry, entry.qty))
+        assert type(caught.value) is OrderRejectedError
+        restored = client.orders[client.posts[-1]["client_order_id"]]
+        assert restored["type"] == "stop" and restored["status"] == "new"
+        assert restored["qty"] == str(entry.qty) == client.positions[0]["qty"]
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_exit_approval_is_journaled_with_utc_z_timestamps(harness: Harness) -> None:
+    from backend.core.database import SecurityEvent
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        refresh_quotes(h, suspect=True)
+        started = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+        assert started is True
+        with Session(h.state.engine) as session:
+            approvals = tuple(
+                session.scalars(
+                    select(SecurityEvent).where(SecurityEvent.kind == "AUTO_EXIT_APPROVAL")
+                )
+            )
+        assert len(approvals) == 1
+        detail = approvals[0].detail
+        assert detail["attempt"] == 1 and detail["qty"] == entry.qty
+        assert detail["entry_id"] == str(entry.id)
+        for key in ("quote_at", "checked_at"):
+            assert isinstance(detail[key], str)
+            assert detail[key].endswith("Z") and "+00:00" not in detail[key]
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_exit_guard_refuses_partial_stop_fill_before_physical_request(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.core.errors import EntryAdmissionRevoked
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        parent, _ = await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None and entry.stop_price is not None
+        refresh_quotes(h, suspect=True)
+        acquire = built.worker.bucket.acquire
+        filled = False
+
+        async def partial_stop_fill_after_intent() -> None:
+            nonlocal filled
+            with Session(h.state.engine) as session:
+                exit_intent = session.scalar(
+                    select(ExecutionOrderRecord).where(ExecutionOrderRecord.role == "EXIT")
+                )
+            if exit_intent is not None and not filled:
+                filled = True
+                stop = next(row for row in parent["legs"] if row["type"] == "stop")
+                stop["filled_qty"], stop["status"] = "1", "partially_filled"
+                client.positions[0]["qty"] = str(entry.qty - 1)
+                assert entry.stop_price is not None
+                built.observe_fill(
+                    ObservedFill(
+                        account_id=entry.account_id,
+                        broker_fill_id="stop-fill-before-exit-request",
+                        broker_order_id=UUID(stop["id"]),
+                        symbol=entry.symbol,
+                        side=Side.SELL,
+                        qty=1,
+                        price=entry.stop_price,
+                        filled_at=h.clock.now(),
+                    )
+                )
+            await acquire()
+
+        monkeypatch.setattr(built.worker.bucket, "acquire", partial_stop_fill_after_intent)
+        caught = await _raises_or_assert(EntryAdmissionRevoked, built._exit_step(entry, entry.qty))
+        assert type(caught.value) is EntryAdmissionRevoked
+        assert str(caught.value) == (
+            "Exit quantity, session or quote changed before physical request"
+        )
+        assert filled
+        assert not [row for row in client.posts if row["type"] == "limit" and row["side"] == "sell"]
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_one_share_exit_refuses_when_broker_reports_no_position(
+    harness: Harness,
+) -> None:
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built, partial=True)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        refresh_quotes(h, suspect=True)
+        client.positions.clear()
+        caught = await _raises_or_assert(ReconciliationError, built._exit_step(entry, 1))
+        assert type(caught.value) is ReconciliationError
+        root: BaseException = caught.value
+        while root.__context__ is not None:
+            root = root.__context__
+        assert type(root) is ReconciliationError
+        assert str(root) == "Exit would exceed verified held broker shares"
+        assert not [row for row in built._instructions() if row.role == "EXIT"]
+        assert not [row for row in client.posts if row["type"] == "limit" and row["side"] == "sell"]
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_exit_after_stop_repair_numbers_attempt_after_repair_rows(
+    harness: Harness,
+) -> None:
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        parent, _ = await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        for child in parent["legs"]:
+            if child["type"] == "stop":
+                child["status"] = "held"
+        await _awaited_or_assert("stop repair", built._ensure_stop(entry, entry.qty))
+        repairs = tuple(row for row in built._instructions() if row.role == "REPAIR")
+        assert len(repairs) == 1 and repairs[0].parent_execution_id == entry.id
+        repaired = client.orders[client.posts[-1]["client_order_id"]]
+        assert repaired["type"] == "stop" and repaired["status"] == "new"
+        refresh_quotes(h, suspect=True)
+        started = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+        assert started is True
+        exits = tuple(row for row in built._instructions() if row.role == "EXIT")
+        assert len(exits) == 1
+        counted = [
+            row
+            for row in built._instructions()
+            if row.parent_execution_id == entry.id and row.role in {"EXIT", "REPAIR"}
+        ]
+        assert exits[0].client_order_id == (
+            "vws-x-" + entry.client_order_id.removeprefix("vws-") + f"-{len(counted)}"
+        )
+        assert exits[0].client_order_id.endswith("-2")
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_failed_exit_cycle_records_new_york_session_date_and_is_not_restarted(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from backend.execution.alpaca_executor import ExactLimit, ExactStop
+    from backend.execution.storage import exit_cycles
+
+    class RejectExitOnce(FakeTradingClient):
+        def _submit_paper(self, order_data: ExactLimit | ExactStop) -> dict[str, object]:
+            assert order_data.side is not None
+            if order_data.side.value == "sell" and order_data.type.value == "limit":
+                self.failure = "reject"
+            try:
+                return super()._submit_paper(order_data)
+            finally:
+                self.failure = None
+
+    h = harness
+    alert = await deliver(h)
+    client = RejectExitOnce(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        refresh_quotes(h, suspect=True)
+        # Tokyo is already on the next calendar date while New York is still in session.
+        with monkeypatch.context() as tz:
+            tz.setenv("TZ", "Asia/Tokyo")
+            time.tzset()
+            try:
+                now = h.clock.now()
+                aware = now if now.tzinfo is not None else now.replace(tzinfo=ZoneInfo("UTC"))
+                new_york_date = aware.astimezone(ZoneInfo("America/New_York")).date()
+                host_date = datetime.fromtimestamp(aware.timestamp()).date()
+                assert host_date != new_york_date
+                caught = await _raises_or_assert(
+                    OrderRejectedError, built._exit_step(entry, entry.qty)
+                )
+                assert type(caught.value) is OrderRejectedError
+                with Session(h.state.engine) as session:
+                    cycles = tuple(row for row in exit_cycles(session) if row.entry_id == entry.id)
+                assert [(row.state, row.session_date) for row in cycles] == [
+                    ("ACTIVE", new_york_date),
+                    ("FAILED", new_york_date),
+                ]
+                posts = len(client.posts)
+                repeated = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+                assert repeated is False
+                assert len(client.posts) == posts
+                with Session(h.state.engine) as session:
+                    cycles = tuple(row for row in exit_cycles(session) if row.entry_id == entry.id)
+                assert len({row.cycle_id for row in cycles}) == 1
+            finally:
+                tz.undo()
+                time.tzset()
+        assert os.environ.get("TZ") != "Asia/Tokyo"
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_hard_event_check_receives_earliest_fill_when_entry_fills_arrive_out_of_order(
+    harness: Harness,
+) -> None:
+    from datetime import UTC, datetime
+    from typing import Literal
+
+    from backend.core.database import ExecutionFillRecord
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    calls: list[tuple[str, datetime]] = []
+
+    def realtime_exit(
+        symbol: str, first_fill: datetime
+    ) -> tuple[Literal["DELIST", "DILUTION"], str]:
+        calls.append((symbol, first_fill))
+        return "DELIST", "c" * 64
+
+    try:
+        await built.enter(alert.proposal_id)
+        h.clock.current += timedelta(minutes=1)
+        parent, later = await fill_entry(h, client, built, partial=True)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        recorded_later = later.filled_at
+        # The broker reports the remaining entry shares with an earlier fill time,
+        # so the earliest fill is stored after the later one.
+        earlier_at = recorded_later - timedelta(seconds=1)
+        assert earlier_at >= entry.created_at
+        parent["filled_qty"], parent["status"] = str(entry.qty), "filled"
+        client.positions[0]["qty"] = str(entry.qty)
+        built.observe_fill(
+            ObservedFill(
+                account_id=later.account_id,
+                broker_fill_id="entry-fill-reported-late",
+                broker_order_id=later.broker_order_id,
+                symbol=entry.symbol,
+                side=Side.BUY,
+                qty=entry.qty - later.qty,
+                price=later.price,
+                filled_at=earlier_at,
+            )
+        )
+        with Session(h.state.engine) as session:
+            fills = tuple(
+                session.scalars(
+                    select(ExecutionFillRecord)
+                    .where(ExecutionFillRecord.execution_order_id == entry.id)
+                    .order_by(ExecutionFillRecord.seq)
+                )
+            )
+        assert len(fills) == 2
+        stored = [
+            row.filled_at if row.filled_at.tzinfo is not None else row.filled_at.replace(tzinfo=UTC)
+            for row in fills
+        ]
+        assert stored[0] > stored[1]
+        earliest = stored[1]
+        refresh_quotes(h)
+        built.realtime_exit = realtime_exit
+        started = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+        assert started is True
+        assert calls == [(entry.symbol, earliest)]
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_exit_attempt_number_ignores_exit_rows_of_an_earlier_entry(
+    harness: Harness,
+) -> None:
+    h = harness
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        alert = await deliver(h)
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        first = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert first is not None
+        refresh_quotes(h, suspect=True)
+        await _awaited_or_assert("monitor", built.monitor())
+        raw = client.orders[client.posts[-1]["client_order_id"]]
+        assert raw["side"] == "sell" and raw["type"] == "limit"
+        raw["filled_qty"], raw["status"] = raw["qty"], "filled"
+        client.positions.clear()
+        built.observe_fill(
+            ObservedFill(
+                account_id="offline-paper",
+                broker_fill_id="completed-first-entry-exit",
+                broker_order_id=UUID(raw["id"]),
+                symbol="NVDA",
+                side=Side.SELL,
+                qty=int(raw["qty"]),
+                price=Decimal(raw["limit_price"]),
+                filled_at=h.clock.now(),
+            )
+        )
+        await _awaited_or_assert("monitor", built.monitor())
+        assert built.modes.entries_enabled
+        h.clock.current += timedelta(seconds=1)
+        refresh_quotes(h)
+        candidate = h.request.candidate
+        h.request = h.request.model_copy(
+            update={"candidate": candidate.model_copy(update={"as_of": h.clock.now()})}
+        )
+        alert = await deliver(h)
+        await built.enter(alert.proposal_id)
+        entries = tuple(row for row in built._instructions() if row.role == "ENTRY")
+        assert len(entries) == 2
+        second = entries[-1]
+        assert second.id != first.id
+        buy = client.orders[client.posts[-1]["client_order_id"]]
+        assert buy["side"] == "buy"
+        buy["filled_qty"], buy["status"] = buy["qty"], "filled"
+        for leg in buy["legs"]:
+            leg["status"] = "new"
+        client.positions = [
+            {"symbol": "NVDA", "qty": buy["qty"], "side": "long", "asset_class": "us_equity"}
+        ]
+        await built.prepare_fills(("NVDA",))
+        built.observe_fill(
+            ObservedFill(
+                account_id="offline-paper",
+                broker_fill_id="second-entry-fill",
+                broker_order_id=UUID(buy["id"]),
+                symbol="NVDA",
+                side=Side.BUY,
+                qty=int(buy["qty"]),
+                price=Decimal(buy["limit_price"]) - Decimal("0.01"),
+                filled_at=h.clock.now(),
+            )
+        )
+        refresh_quotes(h, suspect=True)
+        started = await _awaited_or_assert("exit step", built._exit_step(second, second.qty))
+        assert started is True
+        exits = tuple(row for row in built._instructions() if row.role == "EXIT")
+        mine = [row for row in exits if row.parent_execution_id == second.id]
+        assert len(exits) == 2 and len(mine) == 1
+        assert mine[0].client_order_id == (
+            "vws-x-" + second.client_order_id.removeprefix("vws-") + "-1"
+        )
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
 async def test_AX_30_restart_after_downgrade_repairs_stops_but_never_enters(
     harness: Harness,
 ) -> None:
