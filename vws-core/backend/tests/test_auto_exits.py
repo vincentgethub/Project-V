@@ -2393,3 +2393,465 @@ async def test_JSR_completed_raise_is_rebased_with_exact_protected_level_and_rep
         h.state.ledger.verify_chain()
     finally:
         await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_submit_restore_and_flat_record_qty_steps_and_finish_results(
+    harness: Harness,
+) -> None:
+    from backend.core.database import SecurityEvent
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None and entry.stop_price is not None
+
+        await _awaited_or_assert(
+            "submit repair",
+            built._journaled_stop_repair(entry, entry.qty, entry.stop_price, entry.stop_price),
+        )
+        with Session(h.state.engine) as session:
+            repairs1 = [
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            ]
+        assert repairs1[0].get("qty") == entry.qty
+        assert [row.get("step") for row in repairs1 if row.get("phase") == "OPEN"] == [
+            None,
+            "CANCEL",
+            "SUBMIT",
+        ]
+        assert repairs1[-1].get("phase") == "CLOSED"
+        assert repairs1[-1].get("result") == "RESTORED"
+
+        mark1 = len(repairs1)
+        await _awaited_or_assert(
+            "restore-only repair",
+            built._journaled_stop_repair(
+                entry, entry.qty, entry.stop_price, entry.stop_price, restore_only=True
+            ),
+        )
+        with Session(h.state.engine) as session:
+            repairs2 = [
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            ][mark1:]
+        assert [row.get("step") for row in repairs2 if row.get("phase") == "OPEN"] == [
+            None,
+            "CANCEL",
+            "RESTORE",
+        ]
+        assert repairs2[-1].get("phase") == "CLOSED"
+        assert repairs2[-1].get("result") == "RESTORED"
+
+        # Flatten position by recording a full sell fill on the active stop order.
+        stop_raw = client.orders[client.posts[-1]["client_order_id"]]
+        stop_raw["status"], stop_raw["filled_qty"] = "filled", stop_raw["qty"]
+        client.positions = []
+        built.observe_fill(
+            ObservedFill(
+                account_id="offline-paper",
+                broker_fill_id="stop-flat-" + uuid4().hex,
+                broker_order_id=UUID(stop_raw["id"]),
+                symbol=entry.symbol,
+                side=Side.SELL,
+                qty=entry.qty,
+                price=entry.stop_price,
+                filled_at=h.clock.now(),
+            )
+        )
+        mark2 = mark1 + len(repairs2)
+        await _awaited_or_assert(
+            "flat repair",
+            built._journaled_stop_repair(entry, entry.qty, entry.stop_price, entry.stop_price),
+        )
+        with Session(h.state.engine) as session:
+            repairs3 = [
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            ][mark2:]
+        assert repairs3[-1].get("phase") == "CLOSED"
+        assert repairs3[-1].get("result") == "FLAT"
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_fallback_and_failure_record_cancel_new_restore_error_type_halt_and_notice(
+    harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.core.database import SecurityEvent, SystemEvent
+    from backend.execution.alpaca_executor import ExactLimit, ExactStop
+
+    class RejectRepairStops(FakeTradingClient):
+        def __init__(self, h: Harness) -> None:
+            super().__init__(h)
+            self.reject_old = False
+
+        def _submit_paper(self, order_data: ExactLimit | ExactStop) -> dict[str, object]:
+            cid = order_data.client_order_id or ""
+            if cid.endswith("-new") or (self.reject_old and cid.endswith("-old")):
+                self.failure = "reject"
+            try:
+                return super()._submit_paper(order_data)
+            finally:
+                self.failure = None
+
+    h = harness
+    alert = await deliver(h)
+    client = RejectRepairStops(h)
+    built = executor(h, client)
+    notices: list[tuple[str, bool, UUID | None]] = []
+
+    async def capture_notice(text: str, urgent: bool = False, order_id: UUID | None = None) -> None:
+        notices.append((text, urgent, order_id))
+
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None and entry.stop_price is not None
+        monkeypatch.setattr(built, "_trade_notice", capture_notice)
+
+        # First repair: -new rejects, fallback cancels and restores on -old.
+        await _awaited_or_assert(
+            "fallback repair",
+            built._journaled_stop_repair(entry, entry.qty, entry.stop_price, entry.stop_price),
+        )
+        with Session(h.state.engine) as session:
+            repairs1 = [
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            ]
+        assert [row.get("step") for row in repairs1 if row.get("phase") == "OPEN"] == [
+            None,
+            "CANCEL",
+            "SUBMIT",
+            "CANCEL_NEW",
+            "RESTORE",
+        ]
+        assert repairs1[-1].get("phase") == "CLOSED"
+        assert repairs1[-1].get("result") == "RESTORED"
+
+        # Second repair: restore_only -old also rejects -> FAILED, HALTED with error_type, bound notice.
+        client.reject_old = True
+        mark = len(repairs1)
+        notices.clear()
+        await _raises_or_assert(
+            ReconciliationError,
+            built._journaled_stop_repair(
+                entry, entry.qty, entry.stop_price, entry.stop_price, restore_only=True
+            ),
+        )
+        with Session(h.state.engine) as session:
+            repairs2 = [
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            ][mark:]
+            state_events = tuple(session.scalars(select(SystemEvent).order_by(SystemEvent.seq)))
+        failed_rows = [row for row in repairs2 if row.get("phase") == "FAILED"]
+        assert len(failed_rows) == 1
+        assert failed_rows[0].get("error_type") == "OrderRejectedError"
+        assert h.state.current() == SystemState.HALTED
+        assert state_events[-1].reason == "fault: OrderRejectedError"
+        assert len(notices) == 1
+        assert notices[0][1] is True and notices[0][2] == entry.order_id
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_contradiction_blocks_only_matching_repair_event(
+    harness: Harness,
+) -> None:
+    from backend.core.database import SecurityEvent
+    from backend.core.errors import DataIntegrityError
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None and entry.stop_price is not None
+
+        journal1 = built._begin_protection_repair(
+            entry, entry.qty, entry.stop_price, entry.stop_price
+        )
+        # Four near-miss events (each differs on one criterion) must NOT block restoration.
+        for kind, account_id, environment, cid in (
+            (
+                "EXECUTION_ATTEMPT_UNCERTAIN",
+                built.modes.account_id,
+                built.environment,
+                journal1["new_client_id"],
+            ),
+            (
+                "EXECUTION_ATTEMPT_CONTRADICTION",
+                "other-account",
+                built.environment,
+                journal1["new_client_id"],
+            ),
+            (
+                "EXECUTION_ATTEMPT_CONTRADICTION",
+                built.modes.account_id,
+                "LIVE",
+                journal1["new_client_id"],
+            ),
+            (
+                "EXECUTION_ATTEMPT_CONTRADICTION",
+                built.modes.account_id,
+                built.environment,
+                "vws-other-client",
+            ),
+        ):
+            h.state.ledger.append(
+                SecurityEvent,
+                kind=kind,
+                detail={
+                    "account_id": account_id,
+                    "environment": environment,
+                    "client_order_id": cid,
+                },
+            )
+        await _awaited_or_assert(
+            "near-miss events do not block repair",
+            built._journaled_stop_repair(entry, entry.qty, entry.stop_price, entry.stop_price),
+        )
+
+        # An exact-match contradiction on the repair client_order_id MUST forbid restoration.
+        journal2 = built._begin_protection_repair(
+            entry, entry.qty, entry.stop_price, entry.stop_price
+        )
+        h.state.ledger.append(
+            SecurityEvent,
+            kind="EXECUTION_ATTEMPT_CONTRADICTION",
+            detail={
+                "account_id": built.modes.account_id,
+                "environment": built.environment,
+                "client_order_id": journal2["new_client_id"],
+            },
+        )
+        caught = await _raises_or_assert(
+            DataIntegrityError,
+            built._journaled_stop_repair(entry, entry.qty, entry.stop_price, entry.stop_price),
+        )
+        assert (
+            str(caught.value)
+            == "Durable transport contradiction requires operator review; no restoration"
+        )
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_standalone_select_and_rebase_overwrite_new_stop_and_close_repair(
+    harness: Harness,
+) -> None:
+    from backend.core.database import SecurityEvent
+    from backend.execution.exit_variants import stop_raise_plan
+    from backend.tests.test_v_stop_raises import entered as raise_entered
+    from backend.tests.test_v_stop_raises import target_filled as raise_target_filled
+
+    h = harness
+    built, client, entry = await raise_entered(h)
+    try:
+        await raise_target_filled(h, built, client)
+        inputs = await built._fresh_exit_inputs(entry)
+        assert entry.stop_price is not None
+        plan = stop_raise_plan(
+            built._held_entry(entry),
+            await built._held_observation(entry, inputs),
+            built.calendar,
+            h.clock.now(),
+            raise_id=uuid4(),
+            qty=entry.qty,
+            old_stop=entry.stop_price,
+            last_trade=inputs.market.last_price,
+            quote_at=inputs.market.last_price_ts,
+            stale_quote_seconds=h.settings.stale_quote_seconds,
+            trail_atr_mult=Decimal(3),
+            config_hash=h.settings.config_hash,
+            yaml_hash=h.config.config_hash,
+        )
+        assert plan is not None
+        h.state.ledger.append(
+            SecurityEvent, kind="STOP_RAISE_APPROVAL", detail=plan.model_dump(mode="json")
+        )
+        await built._cancel_sells(entry)
+
+        # Part A: standalone SELECT when primary_identity does not exist yet -> uses primary_identity as old_client_id.
+        primary_id = "vws-m-" + plan.raise_id.hex
+        await _awaited_or_assert(
+            "standalone fresh",
+            built._journaled_stop_repair(
+                entry,
+                entry.qty,
+                plan.old_stop,
+                plan.new_stop,
+                approval=plan,
+                standalone_repair=True,
+            ),
+        )
+        with Session(h.state.engine) as session:
+            repairs_a = [
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            ]
+        select_a = [row for row in repairs_a if row.get("step") == "SELECT"]
+        assert len(select_a) == 1
+        assert select_a[0].get("standalone") is True
+        assert select_a[0].get("old_client_id") == primary_id
+
+        # Part C: completed-raise REBASE when caller passes a different new_stop -> overwrites new_stop and closes repair.
+        built._stop_moved(plan, "REPAIRED", plan.new_stop)
+        mark_c = len(repairs_a)
+        await _awaited_or_assert(
+            "rebased with different new_stop",
+            built._journaled_stop_repair(
+                entry,
+                entry.qty,
+                plan.old_stop,
+                plan.new_stop + Decimal("1.00"),
+                approval=plan,
+            ),
+        )
+        with Session(h.state.engine) as session:
+            repairs_c = [
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            ][mark_c:]
+        rebase_c = [row for row in repairs_c if row.get("step") == "REBASE"]
+        assert len(rebase_c) == 1
+        assert rebase_c[0].get("new_stop") == f"{plan.new_stop:.2f}"
+        assert repairs_c[-1].get("phase") == "CLOSED"
+        assert built._protection_repairs() == ()
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_standalone_select_uses_repair_old_client_id_when_primary_exists(
+    harness: Harness,
+) -> None:
+    from backend.core.database import SecurityEvent
+    from backend.execution.exit_variants import stop_raise_plan
+    from backend.tests.test_v_stop_raises import entered as raise_entered
+    from backend.tests.test_v_stop_raises import target_filled as raise_target_filled
+
+    h = harness
+    built, client, entry = await raise_entered(h)
+    try:
+        await raise_target_filled(h, built, client)
+        inputs = await built._fresh_exit_inputs(entry)
+        assert entry.stop_price is not None
+        plan = stop_raise_plan(
+            built._held_entry(entry),
+            await built._held_observation(entry, inputs),
+            built.calendar,
+            h.clock.now(),
+            raise_id=uuid4(),
+            qty=entry.qty,
+            old_stop=entry.stop_price,
+            last_trade=inputs.market.last_price,
+            quote_at=inputs.market.last_price_ts,
+            stale_quote_seconds=h.settings.stale_quote_seconds,
+            trail_atr_mult=Decimal(3),
+            config_hash=h.settings.config_hash,
+            yaml_hash=h.config.config_hash,
+        )
+        assert plan is not None
+        h.state.ledger.append(
+            SecurityEvent, kind="STOP_RAISE_APPROVAL", detail=plan.model_dump(mode="json")
+        )
+        await built._cancel_sells(entry)
+        # First submit with primary_identity = vws-m-<raise_id> so ExecutionOrderRecord already has it.
+        _, journal_primary = await _awaited_or_assert(
+            "primary raise submit",
+            built._journaled_stop_repair(
+                entry, entry.qty, plan.old_stop, plan.new_stop, approval=plan
+            ),
+        )
+        built._finish_protection_repair(journal_primary, result="LIVE")
+        with Session(h.state.engine) as session:
+            mark = len(
+                tuple(
+                    session.scalars(
+                        select(SecurityEvent).where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    )
+                )
+            )
+        await _awaited_or_assert(
+            "standalone after primary exists",
+            built._journaled_stop_repair(
+                entry,
+                entry.qty,
+                plan.old_stop,
+                plan.new_stop,
+                approval=plan,
+                standalone_repair=True,
+            ),
+        )
+        with Session(h.state.engine) as session:
+            repairs = [
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            ][mark:]
+        select_rows = [row for row in repairs if row.get("step") == "SELECT"]
+        assert len(select_rows) == 1
+        assert select_rows[0].get("standalone") is True
+        assert (
+            select_rows[0].get("old_client_id") == "vws-j-" + select_rows[0]["repair_id"] + "-old"
+        )
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
