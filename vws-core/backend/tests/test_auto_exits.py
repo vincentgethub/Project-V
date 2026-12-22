@@ -1993,6 +1993,106 @@ async def test_AX_29_exit_attempt_number_ignores_exit_rows_of_an_earlier_entry(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_closed_session_with_intact_stop_restores_without_new_repair(
+    harness: Harness,
+) -> None:
+    from backend.core.database import SecurityEvent
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        refresh_quotes(h, suspect=True)
+        assert await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty)) is True
+        # Protection is restored while the exit cycle is still active.
+        await _awaited_or_assert("restore stop", built._ensure_stop(entry, entry.qty))
+        stop = client.orders[client.posts[-1]["client_order_id"]]
+        assert stop["type"] == "stop" and stop["status"] == "new"
+        assert stop["qty"] == str(entry.qty)
+        h.clock.current += timedelta(hours=7)
+        posts_before = len(client.posts)
+        with Session(h.state.engine) as session:
+            repairs_before = len(
+                tuple(
+                    session.scalars(
+                        select(SecurityEvent).where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    )
+                )
+            )
+        # The session is closed, so the cycle fails, but the intact stop already covers every share.
+        assert (
+            await _awaited_or_assert("closed exit step", built._exit_step(entry, entry.qty))
+            is False
+        )
+        assert len(client.posts) == posts_before
+        assert client.orders[stop["client_order_id"]]["status"] == "new"
+        with Session(h.state.engine) as session:
+            repairs_after = len(
+                tuple(
+                    session.scalars(
+                        select(SecurityEvent).where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    )
+                )
+            )
+        assert repairs_after == repairs_before
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_AX_29_failed_exit_after_stop_loss_journals_repair_with_held_quantity(
+    harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.core.database import SecurityEvent
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        stop_row = next((row for row in built._instructions() if row.order_type == "STOP"), None)
+        assert stop_row is not None
+        broker_stop = await built._read_bound(stop_row)
+        assert broker_stop is not None
+        # The protective stop is gone before the exit attempt begins.
+        await built._cancel_confirmed(stop_row, broker_stop)
+
+        async def fail_account_check(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("account check failed")
+
+        monkeypatch.setattr(built, "_verify_account", fail_account_check)
+        refresh_quotes(h, suspect=True)
+        with pytest.raises(RuntimeError, match="account check failed"):
+            await built._exit_step(entry, entry.qty)
+        with Session(h.state.engine) as session:
+            repairs = tuple(
+                session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            )
+        assert repairs
+        assert [row.detail["qty"] for row in repairs] == [entry.qty] * len(repairs)
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
 async def test_AX_30_restart_after_downgrade_repairs_stops_but_never_enters(
     harness: Harness,
 ) -> None:
