@@ -2305,3 +2305,91 @@ async def test_AX_25_confirmed_rejection_does_not_block_the_next_session_entry(
         assert h.state.current() == SystemState.RUNNING
     assert len(rejected_orders) == 2 and len(client.posts) == 2
     h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_JSR_completed_raise_is_rebased_with_exact_protected_level_and_repair_ids(
+    harness: Harness,
+) -> None:
+    from uuid import uuid4
+
+    from backend.core.database import SecurityEvent
+    from backend.execution.exit_variants import stop_raise_plan
+    from backend.tests.test_v_stop_raises import entered as raise_entered
+    from backend.tests.test_v_stop_raises import target_filled as raise_target_filled
+
+    h = harness
+    built, client, entry = await raise_entered(h)
+    try:
+        await raise_target_filled(h, built, client)
+        inputs = await built._fresh_exit_inputs(entry)
+        assert entry.stop_price is not None
+        plan = stop_raise_plan(
+            built._held_entry(entry),
+            await built._held_observation(entry, inputs),
+            built.calendar,
+            h.clock.now(),
+            raise_id=uuid4(),
+            qty=entry.qty,
+            old_stop=entry.stop_price,
+            last_trade=inputs.market.last_price,
+            quote_at=inputs.market.last_price_ts,
+            stale_quote_seconds=h.settings.stale_quote_seconds,
+            trail_atr_mult=Decimal(3),
+            config_hash=h.settings.config_hash,
+            yaml_hash=h.config.config_hash,
+        )
+        assert plan is not None
+        h.state.ledger.append(
+            SecurityEvent, kind="STOP_RAISE_APPROVAL", detail=plan.model_dump(mode="json")
+        )
+        await built._cancel_sells(entry)
+        level, journal = await _awaited_or_assert(
+            "standalone repair",
+            built._journaled_stop_repair(
+                entry,
+                entry.qty,
+                plan.old_stop,
+                plan.new_stop,
+                approval=plan,
+                standalone_repair=True,
+            ),
+        )
+        assert level == plan.new_stop
+        # A completed raise is rebased: its own IDs are not reused as new repair IDs.
+        built._stop_moved(plan, "REPAIRED", level)
+        again, rebased = await _awaited_or_assert(
+            "rebased repair",
+            built._journaled_stop_repair(
+                entry, entry.qty, plan.new_stop, plan.new_stop, approval=plan
+            ),
+        )
+        assert again == plan.new_stop
+        with Session(h.state.engine) as session:
+            repairs = [
+                row.detail
+                for row in session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "PROTECTION_REPAIR")
+                    .order_by(SecurityEvent.seq)
+                )
+            ]
+        rebase_rows = [row for row in repairs if row.get("step") == "REBASE"]
+        assert len(rebase_rows) == 1
+        rebase = rebase_rows[0]
+        protected = f"{plan.new_stop:.2f}"
+        assert rebase.get("approval") is None
+        assert rebase.get("superseded_approval") == journal["approval"]
+        assert rebase.get("superseded_approval") is not None
+        assert rebase.get("old_stop") == protected
+        assert rebase.get("new_stop") == protected
+        assert rebase.get("selected_stop") == protected
+        assert rebase.get("standalone") is True
+        assert rebase.get("new_client_id") == "vws-j-" + rebase["repair_id"] + "-new"
+        assert rebase.get("old_client_id") == "vws-j-" + rebase["repair_id"] + "-old"
+        assert rebased["old_stop"] == protected and rebased["new_stop"] == protected
+        assert client.posts[-1]["stop_price"] == protected
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
