@@ -1225,6 +1225,117 @@ async def test_AX_29_partial_exit_reprices_only_remaining_broker_shares(harness:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("outcome", ["submitted", "unfilled", "failed"])
+async def test_AX_29_exit_notices_keep_exact_text_urgency_binding_and_step_result(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    from backend.core.database import SecurityEvent
+    from backend.execution.alpaca_executor import ExactLimit, ExactStop
+
+    class RejectExitOnce(FakeTradingClient):
+        def _submit_paper(self, order_data: ExactLimit | ExactStop) -> dict[str, object]:
+            assert order_data.side is not None
+            if order_data.side.value == "sell" and order_data.type.value == "limit":
+                self.failure = "reject"
+            try:
+                return super()._submit_paper(order_data)
+            finally:
+                self.failure = None
+
+    h = harness
+    alert = await deliver(h)
+    client: FakeTradingClient = RejectExitOnce(h) if outcome == "failed" else FakeTradingClient(h)
+    built = executor(h, client)
+    notices: list[tuple[str, bool, UUID]] = []
+
+    async def record(text: str, urgent: bool, order_id: UUID) -> None:
+        notices.append((text, urgent, order_id))
+
+    try:
+        await built.enter(alert.proposal_id)
+        parent, _ = await fill_entry(h, client, built)
+        entry = next((row for row in built._instructions() if row.role == "ENTRY"), None)
+        assert entry is not None
+        assert entry.symbol == "NVDA"
+        refresh_quotes(h, suspect=True)
+        monkeypatch.setattr(built, "_trade_notice", record)
+        if outcome == "submitted":
+            exiting = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+            assert exiting is True
+            sell = client.posts[-1]
+            assert sell["side"] == "sell" and sell["type"] == "limit"
+            price = Decimal(sell["limit_price"])
+            expected = (
+                f"PAPER · NVDA suspect exit submitted: {entry.qty} shares "
+                f"LIMIT ${price:.2f}; attempt 1/4."
+            )
+            expected_urgent = False
+            expected_states = ["ACTIVE"]
+        elif outcome == "unfilled":
+            await _awaited_or_assert("monitor", built.monitor())
+            for _ in range(3):
+                h.clock.current += timedelta(minutes=2)
+                refresh_quotes(h, suspect=True)
+                await _awaited_or_assert("monitor", built.monitor())
+            with Session(h.state.engine) as session:
+                cycles = tuple(
+                    session.scalars(
+                        select(SecurityEvent)
+                        .where(SecurityEvent.kind == "AUTO_EXIT_CYCLE")
+                        .order_by(SecurityEvent.seq)
+                    )
+                )
+            assert cycles and cycles[-1].detail["state"] == "ACTIVE"
+            notices.clear()
+            h.clock.current += timedelta(minutes=2)
+            refresh_quotes(h, suspect=True)
+            exiting = await _awaited_or_assert("exit step", built._exit_step(entry, entry.qty))
+            assert exiting is False
+            with Session(h.state.engine) as session:
+                cycles = tuple(
+                    session.scalars(
+                        select(SecurityEvent)
+                        .where(SecurityEvent.kind == "AUTO_EXIT_CYCLE")
+                        .order_by(SecurityEvent.seq)
+                    )
+                )
+            assert cycles and cycles[-1].detail["state"] == "FAILED"
+            assert client.posts[-1]["type"] == "stop"
+            expected = (
+                "PAPER · NVDA exit remains unfilled; broker stop restored. "
+                "Operator review required."
+            )
+            expected_urgent = True
+            expected_states = ["ACTIVE", "FAILED"]
+        else:
+            caught = await _raises_or_assert(OrderRejectedError, built._exit_step(entry, entry.qty))
+            assert type(caught.value) is OrderRejectedError
+            assert str(caught.value) == (
+                "Broker rejected the order; client-ID lookup confirmed no order"
+            )
+            expected = "PAPER · NVDA exit failed; broker stop restored. Operator review required."
+            expected_urgent = True
+            expected_states = ["ACTIVE", "FAILED"]
+        assert notices == [(expected, expected_urgent, entry.order_id)]
+        assert notices[0][1] is expected_urgent
+        assert notices[0][2] == entry.order_id
+        with Session(h.state.engine) as session:
+            cycles = tuple(
+                session.scalars(
+                    select(SecurityEvent)
+                    .where(SecurityEvent.kind == "AUTO_EXIT_CYCLE")
+                    .order_by(SecurityEvent.seq)
+                )
+            )
+        assert [event.detail["state"] for event in cycles] == expected_states
+        assert parent["symbol"] == "NVDA"
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
 async def test_AX_30_restart_after_downgrade_repairs_stops_but_never_enters(
     harness: Harness,
 ) -> None:
