@@ -1582,3 +1582,369 @@ async def test_CAS_B44_2_a_broker_order_is_a_contradiction_with_exact_evidence_n
         ]
     finally:
         await built.close()
+
+
+# ---- Block 88: `_submit` survivors (alpaca_executor.py:1009-1086) ----
+# Every call that a mutant can turn into an exception is run as its own task; the ending (result, exception or
+# cancellation) is then asserted, so a mutant fails by AssertionError and never crashes the test.
+
+
+def b88_rows(h: Harness, kind: str) -> list[dict[str, Any]]:
+    from backend.tests.test_attempt_fence import evidence
+
+    return [dict(row) for row in evidence(h, kind)]
+
+
+def b88_halts(h: Harness) -> list[tuple[str, str]]:
+    from backend.core.database import SystemEvent
+
+    with Session(h.state.engine) as session:
+        return [
+            (row.state, row.reason)
+            for row in session.scalars(select(SystemEvent).order_by(SystemEvent.seq))
+        ]
+
+
+async def b88_ending(call: Any) -> tuple[str, Any]:
+    """("returned", result), ("raised", exception) or ("cancelled", None)."""
+    task = asyncio.ensure_future(call)
+    await asyncio.wait([task])
+    if task.cancelled():
+        return "cancelled", None
+    error = task.exception()
+    if error is not None:
+        return "raised", error
+    return "returned", task.result()
+
+
+def b88_first_attempt_raises(
+    built: AlpacaExecutor, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    """Only the first physical attempt (the submit) raises; later attempts (lookups) are real."""
+    original = built.worker.attempt
+    calls: list[int] = []
+
+    async def attempt(
+        operation: Callable[[], Any], *, guard: Callable[[], None] = lambda: None
+    ) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise error
+        return await original(operation, guard=guard)
+
+    monkeypatch.setattr(built.worker, "attempt", attempt)
+
+
+def b88_install_proof(
+    built: AlpacaExecutor, intent: ExecutionOrderRecord, monkeypatch: pytest.MonkeyPatch
+) -> TransportRecord:
+    from backend.tests.test_executor_transport_ledger import abandoned
+
+    proof = abandoned(intent.client_order_id)
+    built._record_transport(proof)
+    monkeypatch.setattr(
+        built.worker,
+        "durable_abandonment",
+        lambda cid: proof if cid == intent.client_order_id else None,
+    )
+    return proof
+
+
+def b88_spy_context(built: AlpacaExecutor, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    from contextlib import contextmanager
+
+    seen: list[Any] = []
+    original = built.worker.order_context
+
+    @contextmanager
+    def spy(client_order_id: Any) -> Any:
+        seen.append(client_order_id)
+        with original(client_order_id):
+            yield
+
+    monkeypatch.setattr(built.worker, "order_context", spy)
+    return seen
+
+
+def b88_outcome_view(rows: list[dict[str, Any]]) -> list[tuple[Any, Any, Any]]:
+    return [(r.get("outcome"), r.get("error_type"), r.get("reason")) for r in rows]
+
+
+async def b88_cancel_pending(
+    harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    found: bool,
+    lookup_fails: bool = False,
+) -> tuple[tuple[str, Any], Any, Any, list[Any]]:
+    from backend.tests.test_attempt_fence import Gate, HaltNotices, PhysicalPaperBroker, enable
+    from backend.tests.test_attempt_timeout import prepared_submit
+
+    client = PhysicalPaperBroker(harness)
+    built, intent, request, guard = await prepared_submit(harness, client, monkeypatch)
+    enable(client, built)
+    halt_notices = HaltNotices()
+    harness.state.notifier.delegate = halt_notices
+    seen = b88_spy_context(built, monkeypatch)
+    if found:
+        client.contradiction = intent.client_order_id
+    if lookup_fails:
+        original_lookup = built._lookup
+
+        async def lookup(client_id: str) -> Any:
+            if client_id is None:
+                return await original_lookup(client_id)
+            raise ProviderError("offline lookup canary")
+
+        monkeypatch.setattr(built, "_lookup", lookup)
+    gate = Gate()
+    client.gates["submit", intent.client_order_id] = gate
+    task = asyncio.create_task(built._submit(intent, request, guard=guard))
+    try:
+        await gate.entered.wait()
+        task.cancel()
+        ending = await b88_ending(task)
+        gate.release.set()
+        await gate.exited.wait()
+        return ending, built, intent, [client, seen, halt_notices]
+    finally:
+        gate.release.set()
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B88_submit_records_arrival_quote_and_binds_the_client_id_context(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.tests.test_attempt_fence import PhysicalPaperBroker, enable
+    from backend.tests.test_attempt_timeout import prepared_submit
+
+    client = PhysicalPaperBroker(harness)
+    built, intent, request, guard = await prepared_submit(harness, client, monkeypatch)
+    enable(client, built)
+    seen = b88_spy_context(built, monkeypatch)
+    try:
+        ending = await b88_ending(built._submit(intent, request, guard=guard))
+        assert ending[0] == "returned", ending
+        broker, recovered = ending[1]
+        assert broker.status == "new" and recovered is False
+        assert seen[:1] == [intent.client_order_id]
+        quote = built._arrival_quotes.get(intent.symbol)
+        assert quote is not None
+        arrivals = b88_rows(harness, "ORDER_ARRIVAL")
+        assert len(arrivals) == 1
+        assert arrivals[0].get("execution_order_id") == str(intent.id)
+        assert arrivals[0].get("quote") == str(quote.last_price) == "101.50"
+        assert b88_outcome_view(b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")) == [
+            ("ACCEPTED", "NONE", None)
+        ]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("found", [False, True])
+async def test_B88_cancelled_submit_with_durable_proof_looks_up_and_confirms(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, found: bool
+) -> None:
+    ending, built, intent, (client, seen, halt_notices) = await b88_cancel_pending(
+        harness, monkeypatch, found=found
+    )
+    if found:
+        assert ending[0] == "raised", ending
+        assert type(ending[1]) is DataIntegrityError
+        assert str(ending[1]) == "Broker order contradicts never-entered evidence; no restoration"
+    else:
+        assert ending[0] == "cancelled", ending
+    abandoned_rows = b88_rows(harness, "EXECUTION_ATTEMPT_ABANDONED")
+    assert [r.get("client_order_id") for r in abandoned_rows] == [intent.client_order_id]
+    assert seen[:1] == [intent.client_order_id]
+    assert client.lookups[-1] == intent.client_order_id
+    if found:
+        contradictions = b88_rows(harness, "EXECUTION_ATTEMPT_CONTRADICTION")
+        assert len(contradictions) == 1
+        assert (
+            contradictions[0].get("broker_order_id") == client.orders[intent.client_order_id]["id"]
+        )
+        assert b88_outcome_view(b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")) == [
+            ("ERROR", "ProviderError", None)
+        ]
+    else:
+        assert b88_rows(harness, "EXECUTION_ATTEMPT_CONTRADICTION") == []
+        assert b88_outcome_view(b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")) == [
+            ("NOT_SENT", "ProviderError", "fenced before transport")
+        ]
+        assert ("HALTED", "fenced before transport") in halt_notices.calls
+    assert harness.state.current() == SystemState.HALTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B88_cancelled_submit_with_failed_lookup_records_the_cancellation_error_type(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ending, built, intent, (client, seen, halt_notices) = await b88_cancel_pending(
+        harness, monkeypatch, found=False, lookup_fails=True
+    )
+    assert ending[0] == "raised", ending
+    assert type(ending[1]) is ProviderError
+    assert str(ending[1]) == "Ambiguous order and failed lookup; HALTED, no retry"
+    assert b88_outcome_view(b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")) == [
+        ("ERROR", "ProviderError", None)
+    ]
+    assert ("HALTED", "fault: ProviderError") in halt_notices.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B88_attempt_not_started_records_not_sent_and_reraises_the_exact_message(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.core.errors import EntryAdmissionRevoked
+    from backend.execution.worker import AttemptNotStartedError
+    from backend.tests.test_attempt_fence import PhysicalPaperBroker
+    from backend.tests.test_attempt_timeout import prepared_submit
+
+    built, intent, request, guard = await prepared_submit(
+        harness, PhysicalPaperBroker(harness), monkeypatch
+    )
+    try:
+        b88_first_attempt_raises(built, monkeypatch, AttemptNotStartedError("worker never started"))
+        ending = await b88_ending(built._submit(intent, request, guard=guard))
+        assert ending[0] == "raised", ending
+        assert type(ending[1]) is EntryAdmissionRevoked
+        assert str(ending[1]) == "worker never started"
+        rows = b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")
+        assert len(rows) == 1
+        assert rows[0].get("execution_order_id") == str(intent.id)
+        assert b88_outcome_view(rows) == [("NOT_SENT", "AttemptNotStartedError", None)]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("found", [False, True])
+async def test_B88_exception_with_durable_proof_confirms_abandonment_or_contradiction(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, found: bool
+) -> None:
+    from backend.core.errors import EntryAdmissionRevoked
+    from backend.tests.test_attempt_fence import PhysicalPaperBroker
+    from backend.tests.test_attempt_timeout import prepared_submit
+
+    client = PhysicalPaperBroker(harness)
+    built, intent, request, guard = await prepared_submit(harness, client, monkeypatch)
+    try:
+        b88_install_proof(built, intent, monkeypatch)
+        if found:
+            client._submit_paper(request)
+        b88_first_attempt_raises(built, monkeypatch, TimeoutError("synthetic timeout"))
+        ending = await b88_ending(built._submit(intent, request, guard=guard))
+        assert ending[0] == "raised", ending
+        assert client.lookups[-1] == intent.client_order_id
+        if found:
+            assert type(ending[1]) is DataIntegrityError
+            assert (
+                str(ending[1]) == "Broker order contradicts never-entered evidence; no restoration"
+            )
+            assert len(b88_rows(harness, "EXECUTION_ATTEMPT_CONTRADICTION")) == 1
+            assert b88_outcome_view(b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")) == [
+                ("ERROR", "TimeoutError", None)
+            ]
+        else:
+            assert type(ending[1]) is EntryAdmissionRevoked
+            assert str(ending[1]) == "Durable never-entered proof and lookup confirm no send"
+            assert ending[1].__cause__ is None and ending[1].__suppress_context__ is True
+            assert b88_outcome_view(b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")) == [
+                ("NOT_SENT", "TimeoutError", "fenced before transport")
+            ]
+            assert b88_halts(harness)[-1:] == [("HALTED", "fenced before transport")]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    ("status", "rejected"),
+    [
+        (400, True),
+        (401, True),
+        (403, True),
+        (404, True),
+        (422, True),
+        (402, False),
+        (405, False),
+        (None, False),
+    ],
+)
+async def test_B88_unconfirmed_submit_classifies_exact_rejection_statuses(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, status: int | None, rejected: bool
+) -> None:
+    from backend.tests.test_attempt_fence import PhysicalPaperBroker
+    from backend.tests.test_attempt_timeout import prepared_submit
+
+    client = PhysicalPaperBroker(harness)
+    built, intent, request, guard = await prepared_submit(harness, client, monkeypatch)
+    try:
+        error: BaseException = (
+            TimeoutError("synthetic timeout") if status is None else api_error(status)
+        )
+        b88_first_attempt_raises(built, monkeypatch, error)
+        ending = await b88_ending(built._submit(intent, request, guard=guard))
+        assert ending[0] == "raised", ending
+        assert client.lookups[-1] == intent.client_order_id
+        assert client.posts == []
+        if rejected:
+            assert type(ending[1]) is OrderRejectedError
+            assert (
+                str(ending[1]) == "Broker rejected the order; client-ID lookup confirmed no order"
+            )
+            assert b88_outcome_view(b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")) == [
+                ("REJECTED", "APIError", None)
+            ]
+            assert harness.state.current() == SystemState.RUNNING
+        else:
+            assert type(ending[1]) is ProviderError
+            assert str(ending[1]) == "Order was refused or remains unconfirmed; no retry"
+            assert b88_outcome_view(b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")) == [
+                ("ERROR", "TimeoutError" if status is None else "APIError", None)
+            ]
+            assert b88_halts(harness)[-1:] == [
+                ("HALTED", "Order outcome unconfirmed; client ID retained and no retry")
+            ]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B88_broker_rejected_status_records_rejected_with_order_rejected_error_type(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.tests.test_attempt_fence import PhysicalPaperBroker, enable
+    from backend.tests.test_attempt_timeout import prepared_submit
+
+    client = PhysicalPaperBroker(harness)
+    built, intent, request, guard = await prepared_submit(harness, client, monkeypatch)
+    enable(client, built)
+    original = client._submit_paper
+
+    def rejected(order_data: ExactLimit | ExactStop) -> dict[str, Any]:
+        raw = original(order_data)
+        raw["status"] = "rejected"
+        return raw
+
+    monkeypatch.setattr(client, "_submit_paper", rejected)
+    try:
+        ending = await b88_ending(built._submit(intent, request, guard=guard))
+        assert ending[0] == "raised", ending
+        assert type(ending[1]) is OrderRejectedError
+        assert str(ending[1]) == "Broker order reports a confirmed rejection"
+        assert b88_outcome_view(b88_rows(harness, "EXECUTION_SUBMIT_OUTCOME")) == [
+            ("REJECTED", "OrderRejectedError", None)
+        ]
+    finally:
+        await built.close()
