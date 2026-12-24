@@ -1862,3 +1862,737 @@ async def test_B89a_legacy_pdt_passes_symbol_and_side_and_blocks_with_exact_mess
         assert seen == [("NVDA", Side.BUY)]
     finally:
         await built.close()
+
+
+# ---- Block 89b: `AlpacaExecutor.enter` E06-E13 survivors (alpaca_executor.py:1350-1651) ----
+
+
+def b89b_seed_pending_row(
+    h: Harness,
+    *,
+    order_id: object,
+    symbol: str = "NVDA",
+    account_id: str = "offline-paper",
+    environment: str = "PAPER",
+    role: str = "ENTRY",
+    fill_qty: int = 0,
+    event_state: str | None = None,
+) -> object:
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import Session
+
+    from backend.core.database import ExecutionFillRecord, ExecutionOrderRecord, OrderEvent
+
+    now = h.clock.now()
+    rec_id = uuid4()
+    with Session(h.state.engine) as session:
+        template = session.scalar(select(Order).limit(1))
+        assert template is not None
+        max_ord = session.scalar(select(func.max(Order.seq))) or 0
+        session.add(
+            Order(
+                id=order_id,
+                seq=int(max_ord) + 1000,
+                created_at=now,
+                prev_hash="0" * 64,
+                row_hash=uuid4().hex + uuid4().hex,
+                proposal_id=uuid4(),
+                signal_id=template.signal_id,
+                client_order_id="b89b-ord-" + uuid4().hex,
+                account_id=account_id,
+                symbol=symbol,
+                side="BUY",
+                intent=template.intent,
+                qty=2,
+                limit_price=Decimal("100.00"),
+                stop_price=Decimal("95.00"),
+                target_price=Decimal("110.00"),
+                source=template.source,
+                order_type=template.order_type,
+            )
+        )
+        session.flush()
+        max_seq = session.scalar(select(func.max(ExecutionOrderRecord.seq))) or 0
+        rec = ExecutionOrderRecord(
+            id=rec_id,
+            seq=int(max_seq) + 1000,
+            created_at=now,
+            prev_hash="0" * 64,
+            row_hash=uuid4().hex + uuid4().hex,
+            order_id=order_id,
+            parent_execution_id=None,
+            client_order_id="b89b-" + uuid4().hex,
+            account_id=account_id,
+            environment=environment,
+            symbol=symbol,
+            role=role,
+            side="BUY" if role == "ENTRY" else "SELL",
+            order_type="LIMIT",
+            qty=2,
+            limit_price=Decimal("100.00"),
+            stop_price=Decimal("95.00"),
+            target_price=Decimal("110.00"),
+            time_in_force="GTC",
+            config_hash=h.settings.config_hash,
+            valid_until=now + timedelta(hours=1),
+        )
+        session.add(rec)
+        if fill_qty > 0:
+            max_fill = session.scalar(select(func.max(ExecutionFillRecord.seq))) or 0
+            session.add(
+                ExecutionFillRecord(
+                    id=uuid4(),
+                    seq=int(max_fill) + 1000,
+                    created_at=now,
+                    prev_hash="0" * 64,
+                    row_hash=uuid4().hex + uuid4().hex,
+                    execution_order_id=rec_id,
+                    broker_fill_id="b89b-fill-" + uuid4().hex,
+                    qty=fill_qty,
+                    price=Decimal("100.00"),
+                    filled_at=now,
+                )
+            )
+        if event_state is not None:
+            max_ev = session.scalar(select(func.max(OrderEvent.seq))) or 0
+            session.add(
+                OrderEvent(
+                    id=uuid4(),
+                    seq=int(max_ev) + 1000,
+                    created_at=now,
+                    prev_hash="0" * 64,
+                    row_hash=uuid4().hex + uuid4().hex,
+                    order_id=order_id,
+                    state=event_state,
+                    reason="b89b test event",
+                    broker_order_id=None,
+                )
+            )
+        session.commit()
+    return rec_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "foreign_account",
+        "foreign_env",
+        "foreign_role",
+        "closed_binding",
+        "held_one",
+        "canceled_event",
+        "pos_qty_0",
+        "pos_qty_1",
+        "open_order_other_sym",
+    ],
+)
+async def test_B89b_duplicate_entry_persisted_and_portfolio_guards(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    import backend.execution.alpaca_executor as ae
+    from backend.domain.models import OpenOrder, Position
+    from backend.execution.models import BrokerOrder
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    assert harness.source.inputs is not None
+
+    if case in {
+        "foreign_account",
+        "foreign_env",
+        "foreign_role",
+        "closed_binding",
+        "held_one",
+        "canceled_event",
+    }:
+        monkeypatch.setattr(built.state.ledger, "verify_chain", lambda *a, **kw: None)
+        other_order_id = uuid4()
+        if case == "foreign_account":
+            b89b_seed_pending_row(harness, order_id=other_order_id, account_id="other-acct")
+        elif case == "foreign_env":
+            b89b_seed_pending_row(harness, order_id=other_order_id, environment="LIVE")
+        elif case == "foreign_role":
+            b89b_seed_pending_row(harness, order_id=other_order_id, role="STOP")
+        elif case == "closed_binding":
+            rec_id = b89b_seed_pending_row(harness, order_id=other_order_id)
+            closed = BrokerOrder(
+                order_id=uuid4(),
+                client_order_id="b89b-closed",
+                symbol="NVDA",
+                side="buy",
+                order_type="limit",
+                order_class="bracket",
+                time_in_force="gtc",
+                qty=2,
+                filled_qty=0,
+                status="canceled",
+                limit_price=Decimal("100.00"),
+                stop_price=Decimal("95.00"),
+                submitted_at=harness.clock.now(),
+            )
+            monkeypatch.setattr(ae, "bindings", lambda session: {rec_id: closed})
+        elif case == "held_one":
+            rec_id = b89b_seed_pending_row(
+                harness, order_id=other_order_id, fill_qty=1, event_state="CANCELED"
+            )
+            stop = b89a_stop_order(harness, symbol="NVDA", qty=1)
+            client.orders[str(stop["client_order_id"])] = stop
+            closed = BrokerOrder(
+                order_id=uuid4(),
+                client_order_id="b89b-closed-held",
+                symbol="NVDA",
+                side="buy",
+                order_type="limit",
+                order_class="bracket",
+                time_in_force="gtc",
+                qty=2,
+                filled_qty=1,
+                status="canceled",
+                limit_price=Decimal("100.00"),
+                stop_price=Decimal("95.00"),
+                submitted_at=harness.clock.now(),
+            )
+            monkeypatch.setattr(ae, "bindings", lambda session: {rec_id: closed})
+        else:  # canceled_event
+            b89b_seed_pending_row(harness, order_id=other_order_id, event_state="CANCELED")
+    else:
+        # Inject portfolio mutations right after CRO (before L1380 duplicate check).
+        orig_risk = built.risk.evaluate
+
+        def mutate_after_risk(
+            proposal: object, portfolio: object, *args: object, **kwargs: object
+        ) -> object:
+            res = orig_risk(proposal, portfolio, *args, **kwargs)  # type: ignore[arg-type]
+            from backend.domain.models import PortfolioSnapshot
+
+            assert isinstance(portfolio, PortfolioSnapshot)
+            if case == "pos_qty_0":
+                pos = dict(portfolio.positions)
+                pos["NVDA"] = Position(
+                    qty=0, avg_cost=Decimal("100.00"), last_price=Decimal("100.00")
+                )
+                portfolio.__dict__["positions"] = pos
+            elif case == "pos_qty_1":
+                pos = dict(portfolio.positions)
+                pos["NVDA"] = Position(
+                    qty=1, avg_cost=Decimal("100.00"), last_price=Decimal("100.00")
+                )
+                portfolio.__dict__["positions"] = pos
+            else:  # open_order_other_sym
+                portfolio.__dict__["open_orders"] = (
+                    OpenOrder(
+                        symbol="MSFT",
+                        side=Side.BUY,
+                        qty=1,
+                        limit_price=Decimal("100.00"),
+                        stop_price=Decimal("95.00"),
+                    ),
+                )
+            return res
+
+        monkeypatch.setattr(built.risk, "evaluate", mutate_after_risk)
+
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        if case == "held_one":
+            assert ending[0] == "raised", ending
+            assert type(ending[1]) is ExecutionDisabledError
+            assert (
+                str(ending[1])
+                == "AX-25 persisted position or pending intent blocks duplicate entry"
+            )
+        elif case == "pos_qty_1":
+            assert ending[0] == "raised", ending
+            assert type(ending[1]) is ExecutionDisabledError
+            assert (
+                str(ending[1]) == "AX-25 existing position or pending order blocks duplicate entry"
+            )
+        else:
+            assert ending[0] == "returned", ending
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("case", ["missing_target", "exact_one_cent"])
+async def test_B89b_bracket_stop_target_and_one_cent_boundary(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    assert harness.source.inputs is not None
+    captured_market: list[object] = []
+    orig_risk = built.risk.evaluate
+
+    def capture_market(
+        proposal: object, portfolio: object, market: object, *args: object, **kwargs: object
+    ) -> object:
+        captured_market.append(market)
+        return orig_risk(proposal, portfolio, market, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(built.risk, "evaluate", capture_market)
+    orig_reqs = built._entry_requests
+
+    def hook_reqs(proposal: TradeProposal) -> object:
+        reqs = orig_reqs(proposal)
+        if case == "missing_target":
+            proposal.__dict__["target_price"] = None
+        else:
+            assert proposal.stop_price is not None
+            captured_market[-1].__dict__["last_price"] = proposal.stop_price + Decimal("0.01")
+        return reqs
+
+    monkeypatch.setattr(built, "_entry_requests", hook_reqs)
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        if case == "missing_target":
+            assert ending[0] == "raised", ending
+            assert type(ending[1]) is ExecutionDisabledError
+            assert str(ending[1]) == "Bracket stop lacks Alpaca's one-cent base-price distance"
+        else:
+            assert ending[0] == "returned", ending
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    "case", ["expired_exact", "closed_window", "stale_portfolio", "exact_stale_boundary"]
+)
+async def test_B89b_submit_guard_expiry_window_and_freshness_boundaries(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    import backend.execution.alpaca_executor as ae
+    from backend.core.errors import EntryAdmissionRevoked
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    assert harness.source.inputs is not None
+
+    captured_prop: list[TradeProposal] = []
+    captured_port: list[object] = []
+    orig_risk = built.risk.evaluate
+
+    def capture_port(
+        proposal: object, portfolio: object, *args: object, **kwargs: object
+    ) -> object:
+        captured_port.append(portfolio)
+        return orig_risk(proposal, portfolio, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(built.risk, "evaluate", capture_port)
+
+    orig_reqs = built._entry_requests
+
+    def capture_prop(proposal: TradeProposal) -> object:
+        captured_prop.append(proposal)
+        return orig_reqs(proposal)
+
+    monkeypatch.setattr(built, "_entry_requests", capture_prop)
+
+    orig_lookup = built._lookup
+
+    async def hook_lookup(client_order_id: str) -> object:
+        res = await orig_lookup(client_order_id)
+        if case == "expired_exact":
+            captured_prop[-1].__dict__["expires_at"] = harness.clock.now()
+        elif case == "closed_window":
+            monkeypatch.setattr(ae, "entry_window", lambda *a: False)
+        elif case == "stale_portfolio":
+            old_as_of = harness.clock.now() - timedelta(
+                seconds=built.settings.stale_quote_seconds + 1
+            )
+            captured_port[-1].__dict__["as_of"] = old_as_of
+        else:  # exact_stale_boundary
+            exact_as_of = harness.clock.now() - timedelta(
+                seconds=built.settings.stale_quote_seconds
+            )
+            captured_port[-1].__dict__["as_of"] = exact_as_of
+        return res
+
+    monkeypatch.setattr(built, "_lookup", hook_lookup)
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        if case == "exact_stale_boundary":
+            assert ending[0] == "returned", ending
+        else:
+            assert ending[0] == "raised", ending
+            assert type(ending[1]) is EntryAdmissionRevoked
+            assert str(ending[1]) == "Final mode, state, expiry or freshness guard blocks entry"
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("case", ["exact_500", "over_500", "dedup_custom_window"])
+async def test_B89b_submit_guard_additional_blackouts_limit_and_dedup(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from backend.core.errors import EntryAdmissionRevoked, ProviderError
+    from backend.domain.models import BlackoutWindow
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    now = harness.clock.now()
+    future_win = BlackoutWindow(
+        start=now + timedelta(days=5),
+        end=now + timedelta(days=6),
+        symbol="MSFT",
+        reason="future window",
+    )
+    refresh_calls = 0
+    orig_refresh = built.source.refresh
+
+    async def hook_refresh(symbol: str) -> object:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        res = await orig_refresh(symbol)
+        if refresh_calls == 2:
+            if case == "exact_500":
+                built.risk.additional_blackouts = lambda: tuple(future_win for _ in range(500))
+            elif case == "over_500":
+                built.risk.additional_blackouts = lambda: tuple(future_win for _ in range(501))
+            else:  # dedup_custom_window
+                active_win = BlackoutWindow(
+                    start=now - timedelta(hours=1),
+                    end=now + timedelta(hours=1),
+                    symbol="NVDA",
+                    reason="custom active blackout",
+                )
+                built.risk.cro.blackout_windows = built.risk.cro.blackout_windows + (active_win,)
+                built.risk.additional_blackouts = lambda: ()
+        return res
+
+    monkeypatch.setattr(built.source, "refresh", hook_refresh)
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        if case == "exact_500":
+            assert ending[0] == "returned", ending
+        elif case == "over_500":
+            assert ending[0] == "raised", ending
+            err = ending[1]
+            assert isinstance(err, ProviderError)
+            inner = err.__context__
+            if isinstance(inner, ProviderError) and inner.__context__ is not None:
+                inner = inner.__context__
+            assert type(inner) is DataIntegrityError
+            assert str(inner) == "CRO-11: bounded immutable extra windows required"
+        else:
+            assert ending[0] == "raised", ending
+            assert type(ending[1]) is EntryAdmissionRevoked
+            assert "Final full CRO blocks entry:" in str(ending[1])
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    "case", ["final_cro_daily_loss", "serialized_manual", "serialized_expired"]
+)
+async def test_B89b_final_cro_recheck_and_serialized_guards(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from backend.core.errors import EntryAdmissionRevoked
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+
+    eval_daily_loss: list[object] = []
+    checked_daily_loss: list[object] = []
+    escalate_reasons: list[object] = []
+    veto_calls: list[tuple[object, object]] = []
+
+    if case == "final_cro_daily_loss":
+        assert built.risk.marks is not None
+        refresh_calls = 0
+        orig_refresh = built.source.refresh
+
+        async def arm_dl(symbol: str) -> object:
+            nonlocal refresh_calls
+            refresh_calls += 1
+            res = await orig_refresh(symbol)
+            if refresh_calls == 2:
+                assert built.risk.marks is not None
+                guard_dl_calls = 0
+
+                def fake_dl(at: object) -> bool:
+                    nonlocal guard_dl_calls
+                    guard_dl_calls += 1
+                    return guard_dl_calls >= 2
+
+                monkeypatch.setattr(built.risk.marks, "daily_loss_blocked", fake_dl)
+            return res
+
+        monkeypatch.setattr(built.source, "refresh", arm_dl)
+
+        orig_eval = built.risk.cro.evaluate
+
+        def spy_eval(*args: object, **kwargs: object) -> object:
+            eval_daily_loss.append(kwargs.get("daily_loss_blocked"))
+            return orig_eval(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(built.risk.cro, "evaluate", spy_eval)
+
+        orig_checked = built.risk._checked
+
+        def spy_checked(*args: object, **kwargs: object) -> object:
+            checked_daily_loss.append(
+                args[4] if len(args) > 4 else kwargs.get("daily_loss_blocked")
+            )
+            return orig_checked(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(built.risk, "_checked", spy_checked)
+
+        orig_escalate = built.state.escalate
+
+        def spy_escalate(state: object, reason: object) -> object:
+            escalate_reasons.append(reason)
+            return orig_escalate(state, reason)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(built.state, "escalate", spy_escalate)
+
+        orig_record = built.risk.veto_sink.record
+
+        def spy_record(rule_id: object, proposal_id: object) -> object:
+            veto_calls.append((rule_id, proposal_id))
+            return orig_record(rule_id, proposal_id)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(built.risk.veto_sink, "record", spy_record)
+    elif case == "serialized_manual":
+        monkeypatch.setattr(built.modes, "in_session", lambda session: ("MANUAL", False))
+    else:  # serialized_expired
+        captured_prop: list[TradeProposal] = []
+        orig_reqs = built._entry_requests
+
+        def capture_prop(proposal: TradeProposal) -> object:
+            captured_prop.append(proposal)
+            return orig_reqs(proposal)
+
+        monkeypatch.setattr(built, "_entry_requests", capture_prop)
+        orig_in_session = built.modes.in_session
+
+        def expire_in_session(session: object) -> tuple[str, bool]:
+            captured_prop[-1].__dict__["expires_at"] = harness.clock.now()
+            return orig_in_session(session)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(built.modes, "in_session", expire_in_session)
+
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        assert ending[0] == "raised", ending
+        if case == "final_cro_daily_loss":
+            assert type(ending[1]) is EntryAdmissionRevoked
+            assert True in eval_daily_loss
+            assert True in checked_daily_loss
+            assert "Final full CRO entry recheck" in escalate_reasons
+            assert len(veto_calls) == 1
+            assert veto_calls[0][1] == alert.proposal_id
+        else:
+            assert type(ending[1]) is ExecutionDisabledError
+            assert str(ending[1]) == "Serialized state or mode check blocks entry"
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("hybrid", [False, True])
+async def test_B89b_approval_evidence_hold_sessions_json_mode_and_reasons(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, hybrid: bool
+) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from backend.core.config import YamlConfig
+    from backend.core.database import OrderEvent, SecurityEvent
+    from backend.notifications.callbacks import CallbackClick, callback_data
+
+    values = harness.config.model_dump(mode="python")
+    values["evaluation"]["max_hold_sessions"] = 10
+    harness.config = YamlConfig.model_validate(values)
+    harness.swarm.config = harness.config
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+
+    notice_calls: list[tuple[object, object, object]] = []
+    orig_notice = built._trade_notice
+
+    async def spy_notice(text: str, urgent: bool, order_id: object) -> None:
+        notice_calls.append((text, urgent, order_id))
+        await orig_notice(text, urgent, order_id)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(built, "_trade_notice", spy_notice)
+
+    click = None
+    if hybrid:
+        with Session(harness.state.engine) as session:
+            delivery = harness.state.ledger._latest_alert_event(session, alert.id)
+            assert (
+                delivery is not None
+                and delivery.telegram_message_id is not None
+                and delivery.telegram_chat_id is not None
+            )
+            msg_id = delivery.telegram_message_id
+            chat_id = delivery.telegram_chat_id
+        click = CallbackClick(
+            user_id=harness.settings.telegram_allowed_user_ids[0],
+            chat_id=chat_id,
+            message_id=msg_id,
+            chat_type="private",
+            data=callback_data("A", alert.proposal_id, chat_id, harness.settings),
+        )
+
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id, click=click))
+        assert ending[0] == "returned", ending
+        sub = ending[1]
+        assert sub.broker_orders == ()  # type: ignore[attr-defined]
+        with Session(harness.state.engine) as session:
+            order = session.scalar(select(Order).where(Order.proposal_id == alert.proposal_id))
+            assert order is not None
+            ev = session.scalar(
+                select(SecurityEvent).where(SecurityEvent.kind == "AUTO_ENTRY_APPROVAL")
+            )
+            assert ev is not None
+            assert ev.detail.get("hold_sessions") == 10
+            checked_at = ev.detail.get("checked_at")
+            assert isinstance(checked_at, str) and checked_at.endswith("Z")
+            approved = session.scalar(
+                select(OrderEvent).where(
+                    OrderEvent.order_id == order.id, OrderEvent.state == "APPROVED"
+                )
+            )
+            assert approved is not None
+            expected_approved = "AUTO_HYBRID_APPROVED" if hybrid else "AUTO_APPROVED"
+            assert approved.reason == expected_approved
+            submitted_ev = session.scalar(
+                select(OrderEvent).where(
+                    OrderEvent.order_id == order.id, OrderEvent.state == "SUBMITTED"
+                )
+            )
+            assert submitted_ev is not None
+            assert (
+                submitted_ev.reason
+                == "durable client-ID intent; broker acknowledgement not yet confirmed"
+            )
+            assert len(notice_calls) == 1
+            text, urgent, oid = notice_calls[0]
+            assert urgent is False
+            assert oid == order.id
+            assert isinstance(text, str) and f"Submitted {built._quantity(order.qty)} " in text
+    finally:
+        built.settings = harness.settings
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("case", ["split_physical_and_orders", "revoked_with_fill", "blocked_280"])
+async def test_B89b_split_physical_proposal_revocation_stop_and_blocked_truncation(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    import backend.execution.alpaca_executor as ae
+    from backend.core.database import ExecutionOrderRecord, SecurityEvent
+    from backend.core.errors import EntryAdmissionRevoked
+    from backend.tests.test_v_execution import variant
+
+    if case == "split_physical_and_orders":
+        variant(harness, "SPLIT_1R")
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    with Session(harness.state.engine) as session:
+        order = session.scalar(select(Order).where(Order.proposal_id == alert.proposal_id))
+        assert order is not None
+        order_qty = order.qty
+
+    eval_qtys: list[int] = []
+    finalize_reasons: list[object] = []
+    ensure_stop_calls: list[tuple[object, object]] = []
+
+    if case == "split_physical_and_orders":
+        orig_eval = built.risk.cro.evaluate
+
+        def spy_eval(prop: TradeProposal, *args: object, **kwargs: object) -> object:
+            eval_qtys.append(prop.qty)
+            return orig_eval(prop, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(built.risk.cro, "evaluate", spy_eval)
+    elif case == "revoked_with_fill":
+
+        async def revoke_with_fill(
+            instruction: ExecutionOrderRecord, request: object, *, guard: object
+        ) -> object:
+            monkeypatch.setattr(
+                ae,
+                "held_quantity",
+                lambda session, eid: 1 if eid == instruction.id else 0,
+            )
+            raise EntryAdmissionRevoked("revoked for test")
+
+        monkeypatch.setattr(built, "_submit", revoke_with_fill)
+        orig_finalize = built._finalize_entry_cancellation
+
+        async def spy_finalize(
+            instruction: ExecutionOrderRecord, *, reason: str, cancel_open: bool = True
+        ) -> object:
+            finalize_reasons.append(reason)
+            return await orig_finalize(instruction, reason=reason, cancel_open=cancel_open)
+
+        monkeypatch.setattr(built, "_finalize_entry_cancellation", spy_finalize)
+
+        async def spy_ensure_stop(managed: object, qty: object) -> None:
+            ensure_stop_calls.append((managed, qty))
+
+        monkeypatch.setattr(built, "_ensure_stop", spy_ensure_stop)
+    else:  # blocked_280
+
+        def fail_long() -> None:
+            raise ExecutionDisabledError("x" * 300)
+
+        monkeypatch.setattr(built, "_assert_ops", fail_long)
+
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        if case == "split_physical_and_orders":
+            assert ending[0] == "returned", ending
+            sub = ending[1]
+            assert len(sub.broker_orders) == 2  # type: ignore[attr-defined]
+            # Final CRO rechecks use each split leg's smaller request.qty, not full proposal.qty.
+            assert len(eval_qtys) >= 2
+            assert all(q < order_qty for q in eval_qtys[-2:])
+        elif case == "revoked_with_fill":
+            assert ending[0] == "raised", ending
+            assert type(ending[1]) is EntryAdmissionRevoked
+            assert finalize_reasons == [
+                "final guard revoked admission before physical request; no submit"
+            ]
+            assert len(ensure_stop_calls) == 1
+            assert ensure_stop_calls[0][1] == 1
+        else:
+            assert ending[0] == "raised", ending
+            assert type(ending[1]) is ExecutionDisabledError
+            with Session(harness.state.engine) as session:
+                ev = session.scalar(
+                    select(SecurityEvent).where(SecurityEvent.kind == "AUTO_ENTRY_BLOCKED")
+                )
+                assert ev is not None
+                reason = ev.detail.get("reason")
+                assert isinstance(reason, str) and len(reason) == 280
+    finally:
+        await built.close()
