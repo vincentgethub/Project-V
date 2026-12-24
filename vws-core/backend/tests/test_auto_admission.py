@@ -1289,3 +1289,576 @@ def test_AX_42_B44_a_pending_buy_counts_as_an_open_name_and_as_gross(harness: Ha
     assert b44_reasons(gross, proposal, portfolio, 0) == ()
     booked = portfolio.model_copy(update={"open_orders": pending})
     assert b44_reasons(gross, proposal, booked, 0) == ("AX-42: live gross-exposure ceiling",)
+
+
+# ---- Block 89a: `AlpacaExecutor.enter` E01-E05 survivors (alpaca_executor.py:1173-1349) ----
+
+
+async def b89a_ending(call: object) -> tuple[str, object]:
+    import asyncio
+    from collections.abc import Awaitable
+    from typing import cast
+
+    task = asyncio.ensure_future(cast(Awaitable[object], call))
+    await asyncio.wait([task])
+    if task.cancelled():
+        return "cancelled", None
+    error = task.exception()
+    if error is not None:
+        return "raised", error
+    return "returned", task.result()
+
+
+def b89a_seed_entry_with_fill(
+    h: Harness,
+    *,
+    order_id: object,
+    symbol: str,
+    qty: int,
+    environment: str = "PAPER",
+    role: str = "ENTRY",
+    fill_qty: int | None = None,
+) -> None:
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import Session
+
+    from backend.core.database import ExecutionFillRecord, ExecutionOrderRecord
+
+    now = h.clock.now()
+    with Session(h.state.engine) as session:
+        max_seq = session.scalar(select(func.max(ExecutionOrderRecord.seq))) or 0
+        rec = ExecutionOrderRecord(
+            id=uuid4(),
+            seq=int(max_seq) + 1000,
+            created_at=now,
+            prev_hash="0" * 64,
+            row_hash=uuid4().hex + uuid4().hex,
+            order_id=order_id,
+            parent_execution_id=None,
+            client_order_id="b89a-" + uuid4().hex,
+            account_id="offline-paper",
+            environment=environment,
+            symbol=symbol,
+            role=role,
+            side="BUY" if role == "ENTRY" else "SELL",
+            order_type="LIMIT",
+            qty=qty,
+            limit_price=Decimal("100.00"),
+            stop_price=Decimal("95.00"),
+            target_price=Decimal("110.00"),
+            time_in_force="GTC",
+            config_hash=h.settings.config_hash,
+            valid_until=now + timedelta(hours=1),
+        )
+        session.add(rec)
+        if fill_qty is not None and fill_qty > 0:
+            max_fill = session.scalar(select(func.max(ExecutionFillRecord.seq))) or 0
+            session.add(
+                ExecutionFillRecord(
+                    id=uuid4(),
+                    seq=int(max_fill) + 1000,
+                    created_at=now,
+                    prev_hash="0" * 64,
+                    row_hash=uuid4().hex + uuid4().hex,
+                    execution_order_id=rec.id,
+                    broker_fill_id="b89a-fill-" + uuid4().hex,
+                    qty=fill_qty,
+                    price=Decimal("100.00"),
+                    filled_at=now,
+                )
+            )
+        session.commit()
+
+
+def b89a_stop_order(
+    h: Harness,
+    *,
+    symbol: str,
+    qty: int,
+    status: str = "new",
+    filled_qty: int = 0,
+) -> dict[str, object]:
+    return {
+        "id": str(uuid4()),
+        "client_order_id": "b89a-stop-" + uuid4().hex,
+        "symbol": symbol,
+        "side": "sell",
+        "type": "stop",
+        "qty": str(qty),
+        "filled_qty": str(filled_qty),
+        "status": status,
+        "time_in_force": "gtc",
+        "order_class": "simple",
+        "stop_price": "95.00",
+        "legs": None,
+        "submitted_at": h.clock.now().isoformat(),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B89a_enter_binds_lock_timeout_refresh_arrival_playbook_fundamentals_and_filters_foreign(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import hashlib
+
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    import backend.execution.alpaca_executor as ae
+    from backend.agents.fundamentals import compute_fundamentals as orig_fund
+    from backend.core.database import SecurityEvent
+    from backend.data.sec_edgar import SecPayload
+    from backend.execution.modes import account_lock as orig_lock
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    raw = b'{"cik":1045810}'
+    payload = SecPayload(
+        kind="COMPANYFACTS",
+        cik="0001045810",
+        fetched_at=harness.clock.now(),
+        raw=raw,
+        data_sha256=hashlib.sha256(raw).hexdigest(),
+    )
+    assert harness.source.inputs is not None
+    harness.source.inputs = harness.source.inputs.model_copy(
+        update={"filings": payload, "expected_cik": payload.cik}
+    )
+
+    lock_calls: list[tuple[object, object]] = []
+
+    def spy_lock(account_id: object, environment: object) -> asyncio.Lock:
+        lock_calls.append((account_id, environment))
+        return orig_lock(account_id, environment)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ae, "account_lock", spy_lock)
+
+    timeout_delays: list[object] = []
+    orig_timeout = asyncio.timeout
+
+    def spy_timeout(delay: object) -> object:
+        timeout_delays.append(delay)
+        return orig_timeout(delay)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(asyncio, "timeout", spy_timeout)
+
+    playbook_calls: list[object] = []
+    orig_playbook = built._assert_playbook
+
+    def spy_playbook(playbook: object) -> None:
+        playbook_calls.append(playbook)
+        orig_playbook(playbook)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(built, "_assert_playbook", spy_playbook)
+
+    refresh_symbols: list[object] = []
+    orig_refresh = built.source.refresh
+
+    async def spy_refresh(symbol: object) -> object:
+        refresh_symbols.append(symbol)
+        return await orig_refresh(symbol)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(built.source, "refresh", spy_refresh)
+
+    fund_calls: list[tuple[object, ...]] = []
+
+    def spy_fund(*args: object) -> object:
+        fund_calls.append(args)
+        return orig_fund(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ae, "compute_fundamentals", spy_fund)
+
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        assert ending[0] == "returned", ending
+        assert lock_calls == [(built.modes.account_id, built.environment)]
+        assert timeout_delays and all(d == 30 for d in timeout_delays)
+        assert playbook_calls and all(p == alert.playbook for p in playbook_calls)
+        assert refresh_symbols == ["NVDA", "NVDA"]
+        assert built._arrival_quotes.get("NVDA") == harness.source.inputs.market
+        assert len(fund_calls) == 1
+        assert fund_calls[0][1] == payload
+        assert len(fund_calls[0]) == 4 and fund_calls[0][3] == built.config.fundamentals
+        with Session(harness.state.engine) as session:
+            arrivals = list(
+                session.scalars(select(SecurityEvent).where(SecurityEvent.kind == "ORDER_ARRIVAL"))
+            )
+            assert len(arrivals) == 1
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "captured_sum",
+        "foreign_env",
+        "foreign_role",
+        "suspended",
+        "pending_cancel",
+        "two_stops_ok",
+        "partial_fill",
+        "zero_continue",
+    ],
+)
+async def test_B89a_protection_veto_sums_captured_entries_and_stops_and_skips_zero_held(
+    harness: Harness, case: str
+) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    with Session(harness.state.engine) as session:
+        order = session.scalar(select(Order).where(Order.proposal_id == alert.proposal_id))
+        assert order is not None
+        order_id = order.id
+
+    if case == "captured_sum":
+        b89a_seed_entry_with_fill(harness, order_id=order_id, symbol="NVDA", qty=2, fill_qty=2)
+        b89a_seed_entry_with_fill(harness, order_id=order_id, symbol="NVDA", qty=3, fill_qty=3)
+        stop = b89a_stop_order(harness, symbol="NVDA", qty=4)
+        client.orders[str(stop["client_order_id"])] = stop
+    elif case == "foreign_env":
+        b89a_seed_entry_with_fill(
+            harness, order_id=order_id, symbol="NVDA", qty=2, environment="LIVE", fill_qty=2
+        )
+        client.positions = [
+            {"symbol": "ZZZ", "qty": "5", "side": "long", "asset_class": "us_equity"}
+        ]
+    elif case == "foreign_role":
+        b89a_seed_entry_with_fill(
+            harness, order_id=order_id, symbol="NVDA", qty=2, role="STOP", fill_qty=2
+        )
+        client.positions = [
+            {"symbol": "ZZZ", "qty": "5", "side": "long", "asset_class": "us_equity"}
+        ]
+    elif case in {"suspended", "pending_cancel"}:
+        client.positions = [
+            {"symbol": "AAPL", "qty": "5", "side": "long", "asset_class": "us_equity"}
+        ]
+        stop = b89a_stop_order(harness, symbol="AAPL", qty=5, status=case)
+        client.orders[str(stop["client_order_id"])] = stop
+    elif case == "two_stops_ok":
+        client.positions = [
+            {"symbol": "AAPL", "qty": "10", "side": "long", "asset_class": "us_equity"}
+        ]
+        s1 = b89a_stop_order(harness, symbol="AAPL", qty=5)
+        s2 = b89a_stop_order(harness, symbol="AAPL", qty=5)
+        client.orders[str(s1["client_order_id"])] = s1
+        client.orders[str(s2["client_order_id"])] = s2
+    elif case == "partial_fill":
+        client.positions = [
+            {"symbol": "AAPL", "qty": "6", "side": "long", "asset_class": "us_equity"}
+        ]
+        stop = b89a_stop_order(harness, symbol="AAPL", qty=5, filled_qty=2)
+        client.orders[str(stop["client_order_id"])] = stop
+    else:  # zero_continue: "NVDA" (0 held) sorts before "ZZZ" (5 held, no stop)
+        b89a_seed_entry_with_fill(harness, order_id=order_id, symbol="NVDA", qty=2, fill_qty=0)
+        client.positions = [
+            {"symbol": "ZZZ", "qty": "5", "side": "long", "asset_class": "us_equity"}
+        ]
+
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        if case == "two_stops_ok":
+            assert ending[0] == "returned", ending
+        else:
+            assert ending[0] == "raised", ending
+            assert type(ending[1]) is ExecutionDisabledError
+            expected = (
+                "Protection veto: ZZZ has held shares but no active stop"
+                if case in {"foreign_env", "foreign_role"}
+                else (
+                    "Protection veto: NVDA held shares exceed protected shares"
+                    if case == "captured_sum"
+                    else (
+                        "Protection veto: AAPL held shares exceed protected shares"
+                        if case == "partial_fill"
+                        else (
+                            "Protection veto: ZZZ has held shares but no active stop"
+                            if case == "zero_continue"
+                            else "Protection veto: AAPL has held shares but no active stop"
+                        )
+                    )
+                )
+            )
+            assert str(ending[1]) == expected
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B89a_paused_mode_blocks_entry_with_exact_message(harness: Harness) -> None:
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    built.modes.downgrade("PAUSE", actor="owner")
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        assert ending[0] == "raised", ending
+        assert type(ending[1]) is ExecutionDisabledError
+        assert str(ending[1]) == "Effective mode or account state blocks entries"
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("split", [False, True])
+async def test_B89a_known_order_recovery_preserves_recovered_flag_and_broker_orders(
+    harness: Harness, split: bool
+) -> None:
+    from backend.tests.test_v_execution import variant
+
+    if split:
+        variant(harness, "SPLIT_1R")
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    try:
+        first = await b89a_ending(built.enter(alert.proposal_id))
+        assert first[0] == "returned", first
+        second = await b89a_ending(built.enter(alert.proposal_id))
+        assert second[0] == "returned", second
+        sub = second[1]
+        assert sub.recovered_after_ambiguity is True  # type: ignore[attr-defined]
+        if split:
+            assert len(sub.broker_orders) == 2  # type: ignore[attr-defined]
+        else:
+            assert sub.broker_orders == ()  # type: ignore[attr-defined]
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("fault", ["proposal_account", "stale_market", "future_filing"])
+async def test_B89a_fresh_inputs_refusals_keep_exact_messages(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    import hashlib
+
+    from backend.core.errors import ProviderError, ReconciliationError
+    from backend.data.sec_edgar import SecPayload
+    from backend.domain.models import MarketStatus
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    assert harness.source.inputs is not None
+    if fault == "proposal_account":
+        orig_loaded = built._loaded
+
+        def loaded_other(proposal_id: object, click: object) -> object:
+            order, al, prop = orig_loaded(proposal_id, click)  # type: ignore[arg-type]
+            return order, al, prop.model_copy(update={"account_id": "other-account"})
+
+        monkeypatch.setattr(built, "_loaded", loaded_other)
+    elif fault == "stale_market":
+        harness.source.inputs = harness.source.inputs.model_copy(
+            update={
+                "market": harness.source.inputs.market.model_copy(
+                    update={"status": MarketStatus.SUSPECT}
+                )
+            }
+        )
+    else:
+        raw = b'{"cik":1045810}'
+        payload = SecPayload(
+            kind="COMPANYFACTS",
+            cik="0001045810",
+            fetched_at=harness.clock.now() + timedelta(seconds=1),
+            raw=raw,
+            data_sha256=hashlib.sha256(raw).hexdigest(),
+        )
+        harness.source.inputs = harness.source.inputs.model_copy(
+            update={"filings": payload, "expected_cik": payload.cik}
+        )
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        assert ending[0] == "raised", ending
+        err = ending[1]
+        if fault == "stale_market":
+            assert type(err) is ExecutionDisabledError
+            assert str(err) == "STALE or SUSPECT evidence blocks entry"
+        elif fault == "proposal_account":
+            assert isinstance(err, ProviderError)
+            assert type(err.__context__) is ReconciliationError
+            assert str(err.__context__) == "Fresh portfolio belongs to another account"
+        else:
+            assert isinstance(err, ProviderError)
+            assert type(err.__context__) is DataIntegrityError
+            assert str(err.__context__) == "Fresh filing issuer or timestamp differs"
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    "mode", ["auto_live_quarter", "overlay_max", "overlay_zero", "overlay_over"]
+)
+async def test_B89a_auto_live_quarter_sizing_and_overlay_boundaries(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from backend.core.errors import ProviderError
+    from backend.notifications.callbacks import FreshInputs
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    orig_loaded = built._loaded
+
+    def loaded_twenty(proposal_id: object, click: object) -> object:
+        order, al, prop = orig_loaded(proposal_id, click)  # type: ignore[arg-type]
+        return order, al, prop.model_copy(update={"qty": 20})
+
+    if mode == "auto_live_quarter":
+        monkeypatch.setattr(built, "_loaded", loaded_twenty)
+        calls = 0
+
+        async def toggle_live(proposal_id: object) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                built.settings = Settings.validated_copy(
+                    harness.settings.model_copy(
+                        update={
+                            "execution_mode": "AUTO_LIVE",
+                            "paper_trading": False,
+                            "live_trading_enabled": True,
+                            "live_trading_confirm": "I_ACCEPT_REAL_MONEY_RISK",
+                            "live_max_order_notional": Decimal(10000),
+                            "live_max_daily_orders": 5,
+                            "live_max_open_positions": 3,
+                            "live_max_gross_exposure_pct": Decimal(1),
+                            "live_max_risk_per_trade": Decimal("0.01"),
+                            "live_daily_loss_limit": Decimal("0.02"),
+                        }
+                    )
+                )
+            else:
+                built.settings = harness.settings
+
+        built.realtime_entry = toggle_live
+    else:
+        seen_args: list[tuple[object, object]] = []
+
+        async def overlay(proposal: TradeProposal, inputs: FreshInputs) -> int:
+            seen_args.append((proposal, inputs))
+            assert isinstance(proposal, TradeProposal)
+            assert isinstance(inputs, FreshInputs)
+            if mode == "overlay_max":
+                return proposal.qty
+            if mode == "overlay_zero":
+                return 0
+            return proposal.qty + 1
+
+        built.size_entry = overlay
+
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        if mode == "auto_live_quarter":
+            assert ending[0] == "returned", ending
+            assert ending[1].broker_order.qty == 5  # type: ignore[attr-defined]
+        elif mode == "overlay_max":
+            assert ending[0] == "returned", ending
+            assert len(seen_args) == 1
+        elif mode == "overlay_zero":
+            assert ending[0] == "raised", ending
+            assert type(ending[1]) is ExecutionDisabledError
+            assert str(ending[1]) == "Reducing entry overlays produce zero shares"
+        else:
+            assert ending[0] == "raised", ending
+            err = ending[1]
+            assert isinstance(err, ProviderError)
+            assert type(err.__context__) is DataIntegrityError
+            assert str(err.__context__) == "XK-03/06: entry overlays must only reduce whole shares"
+    finally:
+        built.settings = harness.settings
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [{**AUTO, "day_trade_regime": "LEGACY_PDT"}], indirect=True)
+async def test_B89a_legacy_pdt_passes_symbol_and_side_and_blocks_with_exact_message(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import backend.execution.alpaca_executor as ae
+    from backend.risk.compliance import day_trade_activity as orig_dt
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    now = harness.clock.now()
+    history = (
+        TradeRecord(
+            trade_id=uuid4(),
+            symbol="MSFT",
+            side=Side.BUY,
+            qty=1,
+            price=Decimal("100.00"),
+            ts=now - timedelta(hours=2),
+            account_id="offline-paper",
+        ),
+        TradeRecord(
+            trade_id=uuid4(),
+            symbol="MSFT",
+            side=Side.SELL,
+            qty=1,
+            price=Decimal("101.00"),
+            ts=now - timedelta(hours=1, minutes=30),
+            account_id="offline-paper",
+        ),
+        TradeRecord(
+            trade_id=uuid4(),
+            symbol="AAPL",
+            side=Side.BUY,
+            qty=1,
+            price=Decimal("100.00"),
+            ts=now - timedelta(hours=1),
+            account_id="offline-paper",
+        ),
+        TradeRecord(
+            trade_id=uuid4(),
+            symbol="AAPL",
+            side=Side.SELL,
+            qty=1,
+            price=Decimal("101.00"),
+            ts=now - timedelta(minutes=30),
+            account_id="offline-paper",
+        ),
+    )
+    assert harness.source.inputs is not None
+    harness.source.inputs = harness.source.inputs.model_copy(update={"history": history})
+
+    seen: list[tuple[object, object]] = []
+
+    def spy_dt(
+        calendar: object,
+        account_id: object,
+        symbol: object,
+        side: object,
+        hist: object,
+        at: object,
+    ) -> object:
+        seen.append((symbol, side))
+        return orig_dt(calendar, account_id, symbol, side, hist, at)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ae, "day_trade_activity", spy_dt)
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        assert ending[0] == "raised", ending
+        assert type(ending[1]) is ExecutionDisabledError
+        assert str(ending[1]) == "AX-25 legacy five-session day-trade count blocks entry"
+        assert seen == [("NVDA", Side.BUY)]
+    finally:
+        await built.close()
