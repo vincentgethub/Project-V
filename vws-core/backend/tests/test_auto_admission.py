@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -12,6 +13,7 @@ from backend.core.errors import DataIntegrityError, ExecutionDisabledError
 from backend.core.system_state import SystemState
 from backend.domain.compliance_models import TradeRecord
 from backend.domain.models import Intent, PortfolioSnapshot, Position, Side, TradeProposal
+from backend.execution.models import Submission
 from backend.execution.policy import live_ceiling_reasons
 from backend.tests.test_auto_execution import (
     AUTO,
@@ -1430,44 +1432,44 @@ async def test_B89a_enter_binds_lock_timeout_refresh_arrival_playbook_fundamenta
 
     lock_calls: list[tuple[object, object]] = []
 
-    def spy_lock(account_id: object, environment: object) -> asyncio.Lock:
+    def spy_lock(account_id: Any, environment: Any) -> asyncio.Lock:
         lock_calls.append((account_id, environment))
-        return orig_lock(account_id, environment)  # type: ignore[arg-type]
+        return orig_lock(account_id, environment)
 
     monkeypatch.setattr(ae, "account_lock", spy_lock)
 
     timeout_delays: list[object] = []
     orig_timeout = asyncio.timeout
 
-    def spy_timeout(delay: object) -> object:
+    def spy_timeout(delay: Any) -> object:
         timeout_delays.append(delay)
-        return orig_timeout(delay)  # type: ignore[arg-type]
+        return orig_timeout(delay)
 
     monkeypatch.setattr(asyncio, "timeout", spy_timeout)
 
     playbook_calls: list[object] = []
     orig_playbook = built._assert_playbook
 
-    def spy_playbook(playbook: object) -> None:
+    def spy_playbook(playbook: Any) -> None:
         playbook_calls.append(playbook)
-        orig_playbook(playbook)  # type: ignore[arg-type]
+        orig_playbook(playbook)
 
     monkeypatch.setattr(built, "_assert_playbook", spy_playbook)
 
     refresh_symbols: list[object] = []
     orig_refresh = built.source.refresh
 
-    async def spy_refresh(symbol: object) -> object:
+    async def spy_refresh(symbol: Any) -> object:
         refresh_symbols.append(symbol)
-        return await orig_refresh(symbol)  # type: ignore[arg-type]
+        return await orig_refresh(symbol)
 
     monkeypatch.setattr(built.source, "refresh", spy_refresh)
 
     fund_calls: list[tuple[object, ...]] = []
 
-    def spy_fund(*args: object) -> object:
+    def spy_fund(*args: Any) -> object:
         fund_calls.append(args)
-        return orig_fund(*args)  # type: ignore[arg-type]
+        return orig_fund(*args)
 
     monkeypatch.setattr(ae, "compute_fundamentals", spy_fund)
 
@@ -1628,12 +1630,12 @@ async def test_B89a_known_order_recovery_preserves_recovered_flag_and_broker_ord
         assert first[0] == "returned", first
         second = await b89a_ending(built.enter(alert.proposal_id))
         assert second[0] == "returned", second
-        sub = second[1]
-        assert sub.recovered_after_ambiguity is True  # type: ignore[attr-defined]
+        sub = cast(Submission, second[1])
+        assert sub.recovered_after_ambiguity is True
         if split:
-            assert len(sub.broker_orders) == 2  # type: ignore[attr-defined]
+            assert len(sub.broker_orders) == 2
         else:
-            assert sub.broker_orders == ()  # type: ignore[attr-defined]
+            assert sub.broker_orders == ()
     finally:
         await built.close()
 
@@ -1657,8 +1659,8 @@ async def test_B89a_fresh_inputs_refusals_keep_exact_messages(
     if fault == "proposal_account":
         orig_loaded = built._loaded
 
-        def loaded_other(proposal_id: object, click: object) -> object:
-            order, al, prop = orig_loaded(proposal_id, click)  # type: ignore[arg-type]
+        def loaded_other(proposal_id: Any, click: Any) -> object:
+            order, al, prop = orig_loaded(proposal_id, click)
             return order, al, prop.model_copy(update={"account_id": "other-account"})
 
         monkeypatch.setattr(built, "_loaded", loaded_other)
@@ -1717,8 +1719,8 @@ async def test_B89a_auto_live_quarter_sizing_and_overlay_boundaries(
     built = executor(harness, client)
     orig_loaded = built._loaded
 
-    def loaded_twenty(proposal_id: object, click: object) -> object:
-        order, al, prop = orig_loaded(proposal_id, click)  # type: ignore[arg-type]
+    def loaded_twenty(proposal_id: Any, click: Any) -> object:
+        order, al, prop = orig_loaded(proposal_id, click)
         return order, al, prop.model_copy(update={"qty": 20})
 
     if mode == "auto_live_quarter":
@@ -1768,7 +1770,7 @@ async def test_B89a_auto_live_quarter_sizing_and_overlay_boundaries(
         ending = await b89a_ending(built.enter(alert.proposal_id))
         if mode == "auto_live_quarter":
             assert ending[0] == "returned", ending
-            assert ending[1].broker_order.qty == 5  # type: ignore[attr-defined]
+            assert cast(Submission, ending[1]).broker_order.qty == 5
         elif mode == "overlay_max":
             assert ending[0] == "returned", ending
             assert len(seen_args) == 1
@@ -1843,15 +1845,15 @@ async def test_B89a_legacy_pdt_passes_symbol_and_side_and_blocks_with_exact_mess
     seen: list[tuple[object, object]] = []
 
     def spy_dt(
-        calendar: object,
-        account_id: object,
-        symbol: object,
-        side: object,
-        hist: object,
-        at: object,
+        calendar: Any,
+        account_id: Any,
+        symbol: Any,
+        side: Any,
+        hist: Any,
+        at: Any,
     ) -> object:
         seen.append((symbol, side))
-        return orig_dt(calendar, account_id, symbol, side, hist, at)  # type: ignore[arg-type]
+        return orig_dt(calendar, account_id, symbol, side, hist, at)
 
     monkeypatch.setattr(ae, "day_trade_activity", spy_dt)
     try:
@@ -2062,10 +2064,8 @@ async def test_B89b_duplicate_entry_persisted_and_portfolio_guards(
         # Inject portfolio mutations right after CRO (before L1380 duplicate check).
         orig_risk = built.risk.evaluate
 
-        def mutate_after_risk(
-            proposal: object, portfolio: object, *args: object, **kwargs: object
-        ) -> object:
-            res = orig_risk(proposal, portfolio, *args, **kwargs)  # type: ignore[arg-type]
+        def mutate_after_risk(proposal: Any, portfolio: Any, *args: Any, **kwargs: Any) -> object:
+            res = orig_risk(proposal, portfolio, *args, **kwargs)
             from backend.domain.models import PortfolioSnapshot
 
             assert isinstance(portfolio, PortfolioSnapshot)
@@ -2130,10 +2130,10 @@ async def test_B89b_bracket_stop_target_and_one_cent_boundary(
     orig_risk = built.risk.evaluate
 
     def capture_market(
-        proposal: object, portfolio: object, market: object, *args: object, **kwargs: object
+        proposal: Any, portfolio: Any, market: Any, *args: Any, **kwargs: Any
     ) -> object:
         captured_market.append(market)
-        return orig_risk(proposal, portfolio, market, *args, **kwargs)  # type: ignore[arg-type]
+        return orig_risk(proposal, portfolio, market, *args, **kwargs)
 
     monkeypatch.setattr(built.risk, "evaluate", capture_market)
     orig_reqs = built._entry_requests
@@ -2180,11 +2180,9 @@ async def test_B89b_submit_guard_expiry_window_and_freshness_boundaries(
     captured_port: list[object] = []
     orig_risk = built.risk.evaluate
 
-    def capture_port(
-        proposal: object, portfolio: object, *args: object, **kwargs: object
-    ) -> object:
+    def capture_port(proposal: Any, portfolio: Any, *args: Any, **kwargs: Any) -> object:
         captured_port.append(portfolio)
-        return orig_risk(proposal, portfolio, *args, **kwargs)  # type: ignore[arg-type]
+        return orig_risk(proposal, portfolio, *args, **kwargs)
 
     monkeypatch.setattr(built.risk, "evaluate", capture_port)
 
@@ -2337,35 +2335,35 @@ async def test_B89b_final_cro_recheck_and_serialized_guards(
 
         orig_eval = built.risk.cro.evaluate
 
-        def spy_eval(*args: object, **kwargs: object) -> object:
+        def spy_eval(*args: Any, **kwargs: Any) -> object:
             eval_daily_loss.append(kwargs.get("daily_loss_blocked"))
-            return orig_eval(*args, **kwargs)  # type: ignore[arg-type]
+            return orig_eval(*args, **kwargs)
 
         monkeypatch.setattr(built.risk.cro, "evaluate", spy_eval)
 
         orig_checked = built.risk._checked
 
-        def spy_checked(*args: object, **kwargs: object) -> object:
+        def spy_checked(*args: Any, **kwargs: Any) -> object:
             checked_daily_loss.append(
                 args[4] if len(args) > 4 else kwargs.get("daily_loss_blocked")
             )
-            return orig_checked(*args, **kwargs)  # type: ignore[arg-type]
+            return orig_checked(*args, **kwargs)
 
         monkeypatch.setattr(built.risk, "_checked", spy_checked)
 
         orig_escalate = built.state.escalate
 
-        def spy_escalate(state: object, reason: object) -> object:
+        def spy_escalate(state: Any, reason: Any) -> object:
             escalate_reasons.append(reason)
-            return orig_escalate(state, reason)  # type: ignore[arg-type]
+            return orig_escalate(state, reason)
 
         monkeypatch.setattr(built.state, "escalate", spy_escalate)
 
         orig_record = built.risk.veto_sink.record
 
-        def spy_record(rule_id: object, proposal_id: object) -> object:
+        def spy_record(rule_id: Any, proposal_id: Any) -> object:
             veto_calls.append((rule_id, proposal_id))
-            return orig_record(rule_id, proposal_id)  # type: ignore[arg-type]
+            return orig_record(rule_id, proposal_id)
 
         monkeypatch.setattr(built.risk.veto_sink, "record", spy_record)
     elif case == "serialized_manual":
@@ -2381,9 +2379,9 @@ async def test_B89b_final_cro_recheck_and_serialized_guards(
         monkeypatch.setattr(built, "_entry_requests", capture_prop)
         orig_in_session = built.modes.in_session
 
-        def expire_in_session(session: object) -> tuple[str, bool]:
+        def expire_in_session(session: Any) -> tuple[str, bool]:
             captured_prop[-1].__dict__["expires_at"] = harness.clock.now()
-            return orig_in_session(session)  # type: ignore[arg-type]
+            return orig_in_session(session)
 
         monkeypatch.setattr(built.modes, "in_session", expire_in_session)
 
@@ -2428,9 +2426,9 @@ async def test_B89b_approval_evidence_hold_sessions_json_mode_and_reasons(
     notice_calls: list[tuple[object, object, object]] = []
     orig_notice = built._trade_notice
 
-    async def spy_notice(text: str, urgent: bool, order_id: object) -> None:
+    async def spy_notice(text: str, urgent: bool, order_id: Any) -> None:
         notice_calls.append((text, urgent, order_id))
-        await orig_notice(text, urgent, order_id)  # type: ignore[arg-type]
+        await orig_notice(text, urgent, order_id)
 
     monkeypatch.setattr(built, "_trade_notice", spy_notice)
 
@@ -2456,8 +2454,8 @@ async def test_B89b_approval_evidence_hold_sessions_json_mode_and_reasons(
     try:
         ending = await b89a_ending(built.enter(alert.proposal_id, click=click))
         assert ending[0] == "returned", ending
-        sub = ending[1]
-        assert sub.broker_orders == ()  # type: ignore[attr-defined]
+        sub = cast(Submission, ending[1])
+        assert sub.broker_orders == ()
         with Session(harness.state.engine) as session:
             order = session.scalar(select(Order).where(Order.proposal_id == alert.proposal_id))
             assert order is not None
@@ -2528,9 +2526,9 @@ async def test_B89b_split_physical_proposal_revocation_stop_and_blocked_truncati
     if case == "split_physical_and_orders":
         orig_eval = built.risk.cro.evaluate
 
-        def spy_eval(prop: TradeProposal, *args: object, **kwargs: object) -> object:
+        def spy_eval(prop: TradeProposal, *args: Any, **kwargs: Any) -> object:
             eval_qtys.append(prop.qty)
-            return orig_eval(prop, *args, **kwargs)  # type: ignore[arg-type]
+            return orig_eval(prop, *args, **kwargs)
 
         monkeypatch.setattr(built.risk.cro, "evaluate", spy_eval)
     elif case == "revoked_with_fill":
@@ -2571,8 +2569,8 @@ async def test_B89b_split_physical_proposal_revocation_stop_and_blocked_truncati
         ending = await b89a_ending(built.enter(alert.proposal_id))
         if case == "split_physical_and_orders":
             assert ending[0] == "returned", ending
-            sub = ending[1]
-            assert len(sub.broker_orders) == 2  # type: ignore[attr-defined]
+            sub = cast(Submission, ending[1])
+            assert len(sub.broker_orders) == 2
             # Final CRO rechecks use each split leg's smaller request.qty, not full proposal.qty.
             assert len(eval_qtys) >= 2
             assert all(q < order_qty for q in eval_qtys[-2:])
