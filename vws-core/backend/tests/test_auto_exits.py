@@ -2855,3 +2855,34 @@ async def test_JSR_standalone_select_uses_repair_old_client_id_when_primary_exis
         h.state.ledger.verify_chain()
     finally:
         await built.close()
+
+
+# ---- Block 90b: `ProtectionRecovery.enter` mutmut_2 and mutmut_3 ----
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B90b_protection_recovery_enter_refuses_with_exact_message(
+    harness: Harness,
+) -> None:
+    import asyncio
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    await built.enter(alert.proposal_id)
+    built.modes.downgrade("MANUAL", actor="fixture owner")
+    await built.close()
+    recovered = executor(harness, client, constructor=ProtectionRecovery)
+    try:
+        task = asyncio.ensure_future(recovered.enter(uuid4()))
+        await asyncio.wait([task])
+        assert not task.cancelled()
+        err = task.exception()
+        assert type(err) is ExecutionDisabledError
+        assert (
+            str(err)
+            == "Protection recovery cannot submit entries; host resume and restart required"
+        )
+    finally:
+        await recovered.close()

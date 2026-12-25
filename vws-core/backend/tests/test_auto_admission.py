@@ -2594,3 +2594,113 @@ async def test_B89b_split_physical_proposal_revocation_stop_and_blocked_truncati
                 assert isinstance(reason, str) and len(reason) == 280
     finally:
         await built.close()
+
+
+# ---- Block 90b: `AlpacaExecutor.enter` mutants 8 and 132 ----
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B90b_enter_protection_veto_passes_live_session_to_protection_repairs(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.orm import Session
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    seen_sessions: list[object] = []
+    orig_repairs = built._protection_repairs
+
+    def spy_repairs(session: Any = None) -> Any:
+        seen_sessions.append(session)
+        return orig_repairs(session)
+
+    monkeypatch.setattr(built, "_protection_repairs", spy_repairs)
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        assert ending[0] == "returned", ending
+        assert len(seen_sessions) >= 3
+        assert all(isinstance(s, Session) for s in seen_sessions)
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B90b_enter_known_order_recovery_orders_existing_entries_by_seq(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from backend.core.database import ExecutionOrderRecord
+
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    with Session(harness.state.engine) as session:
+        order = session.scalar(select(Order).where(Order.proposal_id == alert.proposal_id))
+        assert order is not None
+        order_id = order.id
+
+    now = harness.clock.now()
+    # Insert higher seq FIRST (lower SQLite rowid) and lower seq SECOND (higher rowid).
+    with Session(harness.state.engine) as session:
+        for seq_val, cid in ((2000, "b90b-leg-high-seq"), (1000, "b90b-leg-low-seq")):
+            session.add(
+                ExecutionOrderRecord(
+                    id=uuid4(),
+                    seq=seq_val,
+                    created_at=now,
+                    prev_hash="0" * 64,
+                    row_hash=uuid4().hex + uuid4().hex,
+                    order_id=order_id,
+                    parent_execution_id=None,
+                    client_order_id=cid,
+                    account_id="offline-paper",
+                    environment="PAPER",
+                    symbol="NVDA",
+                    role="ENTRY",
+                    side="BUY",
+                    order_type="LIMIT",
+                    qty=1,
+                    limit_price=Decimal("100.00"),
+                    stop_price=Decimal("95.00"),
+                    target_price=Decimal("110.00"),
+                    time_in_force="GTC",
+                    config_hash=harness.settings.config_hash,
+                    valid_until=now + timedelta(hours=1),
+                )
+            )
+            client.orders[cid] = {
+                "id": str(uuid4()),
+                "client_order_id": cid,
+                "symbol": "NVDA",
+                "side": "buy",
+                "type": "limit",
+                "qty": "1",
+                "filled_qty": "0",
+                "status": "new",
+                "time_in_force": "gtc",
+                "order_class": "bracket",
+                "limit_price": "100.00",
+                "stop_price": "95.00",
+                "legs": None,
+                "submitted_at": now.isoformat(),
+            }
+        session.commit()
+
+    monkeypatch.setattr(built.state.ledger, "verify_chain", lambda *a, **kw: None)
+    monkeypatch.setattr(built, "_observe", lambda *a, **kw: None)
+    try:
+        ending = await b89a_ending(built.enter(alert.proposal_id))
+        assert ending[0] == "returned", ending
+        sub = cast(Submission, ending[1])
+        assert sub.broker_order.client_order_id == "b90b-leg-low-seq"
+        assert [bo.client_order_id for bo in sub.broker_orders] == [
+            "b90b-leg-low-seq",
+            "b90b-leg-high-seq",
+        ]
+    finally:
+        await built.close()
