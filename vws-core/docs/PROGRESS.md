@@ -1,16 +1,16 @@
 # Project V progress
-Last updated: December 16, 2026 - owner update for the local mutation-test work of Blocks 49 to 75
+Last updated: December 26, 2026 - owner update for the local mutation-test work of Blocks 49 to 90
 ## Where things stand
 Research, tickets, paper auto, account/tax reports and fake drills pass offline checks.
 Local mutation-test work, Blocks 49 to 53 (not pushed yet): approval click handler caught by tests in 118 of 130 cases (Blocks 49, 50, 51, 52 caught 24, 84, 9, 1).
-Both cancellation checks that timed out in CI now fail in about 35 seconds.
-Groups that hit the time limit: survivors reran every selected test; two checks hung.
-Blocks 54 and 55: the cancellation sleep check was made repeatable and two more entry checks now fail by assertion.
+Both cancellation checks that timed out in CI now fail in about 35 seconds. Groups that hit the time limit: survivors reran every selected test; two checks hung. Blocks 54 and 55: the cancellation sleep check was made repeatable and two more entry checks now fail by assertion.
 Blocks 57 to 67 (not pushed yet): risk-controls 224/224; tax lots, accounting, reports 259, 295, 361 = 915/915 crash kills now fail by assertion (b59026b3, 3a756ec0, 1982e193); 33 survivors stay counted. Blocks 69-70: alpaca_executor _exit_step 169/169 crash kills now fail by assertion (46f8334a, 426b75e9, 4ba718c4); 68 survivors stay counted.
 Blocks 72-75: all 183 _exit_step crash kills proved as assertion kills; 28 more survivors killed by new tests (35d4bc04); 42 survivors remain (11 equivalent, still counted).
 Safety defaults unchanged: manual mode, paper trading, live trading off, no money movement.
-Validation, split exits and readiness reporting pass offline checks.
-Readiness stays NOT YET: real evidence and drift are UNVERIFIED.
+Blocks 75, 82-84: _exit_step complete, 59 killed by assertion (35d4bc04, 26b5f271, 87bbddc3, 8d315b4e) + 11 equivalent (RULING B74, still counted).
+Blocks 85-87: _journaled_stop_repair complete, 90 killed by assertion (639ba3af, 8cb4066a) + 9 equivalent (RULING B87).
+Block 88: _submit complete, 48 killed by assertion (b225c2a5) + 8 equivalent (RULING B88). Blocks 89-90: AlpacaExecutor.enter complete, 152 killed by assertion (31d8e00a, c17ee305, 98fb2541, d62515a6) + 19 equivalent (Dec 24 ruling); ProtectionRecovery.enter complete, 2/2 killed (d62515a6).
+Validation, split exits and readiness reporting pass offline checks. Readiness stays NOT YET: real evidence and drift are UNVERIFIED.
 ## What works now
 From the vws-core folder in PowerShell:
 - Read this page: `.venv\Scripts\python.exe -m vws progress`
