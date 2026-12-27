@@ -193,3 +193,103 @@ def test_AX_21_42_no_silent_live_limits_or_relaxed_CRO() -> None:
     ):
         with pytest.raises(ValidationError):
             auto_settings(**{name: value})
+
+
+def _b101_resume(
+    modes: ModeStore, operator: str = "Owner", phrase: str = "RESUME"
+) -> tuple[Any, ...]:
+    try:
+        modes.resume(operator=operator, phrase=phrase)
+    except (ConfigurationError, ExecutionDisabledError, ValidationError) as exc:
+        return (type(exc).__name__, *exc.args)
+    return ()
+
+
+def _b101_events(engine: Engine) -> list[tuple[str, Any]]:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from backend.core.database import SecurityEvent
+
+    with Session(engine) as session:
+        rows = session.scalars(
+            select(SecurityEvent)
+            .where(SecurityEvent.kind == "EXECUTION_MODE_OVERRIDE")
+            .order_by(SecurityEvent.seq)
+        )
+        return [(row.kind, dict(row.detail)) for row in rows]
+
+
+@pytest.mark.parametrize(
+    "operator,phrase",
+    [
+        ("", "RESUME"),
+        ("   ", "RESUME"),
+        ("o" * 129, "RESUME"),
+        ("Owner", "resume"),
+    ],
+)
+def test_B101_resume_refuses_invalid_operator_or_phrase_exactly(
+    engine: Engine, clock: FrozenClock, operator: str, phrase: str
+) -> None:
+    modes = ModeStore(
+        auto_settings(), SystemStateStore(engine, clock, RecordingNotifier()), "paper-owner"
+    )
+    modes.downgrade("PAUSE", actor="Owner")
+    before = _b101_events(engine)
+    assert _b101_resume(modes, operator, phrase) == (
+        "ConfigurationError",
+        "Host resume requires an operator and exact RESUME phrase",
+    )
+    assert _b101_events(engine) == before
+    assert not modes.entries_enabled
+
+
+def test_B101_resume_accepts_128_character_operator_and_records_detail(
+    engine: Engine, clock: FrozenClock
+) -> None:
+    settings = auto_settings()
+    state = SystemStateStore(engine, clock, RecordingNotifier())
+    modes = ModeStore(settings, state, "paper-owner")
+    modes.downgrade("PAUSE", actor="Owner")
+    operator = "o" * 128
+    assert _b101_resume(modes, operator) == ()
+    events = _b101_events(engine)
+    assert len(events) == 2
+    kind, detail = events[-1]
+    assert kind == "EXECUTION_MODE_OVERRIDE"
+    assert detail.get("account_id") == "paper-owner"
+    assert detail.get("environment") == "PAPER"
+    assert detail.get("mode") == "AUTO_PAPER"
+    assert detail.get("paused") is False
+    assert detail.get("action") == "RESUME"
+    assert detail.get("actor") == operator
+    assert detail.get("config_hash") == settings.config_hash
+    assert modes.entries_enabled
+
+
+def test_B101_resume_refuses_configured_manual_with_exact_message(
+    engine: Engine, clock: FrozenClock
+) -> None:
+    state = SystemStateStore(engine, clock, RecordingNotifier())
+    manual = ModeStore(Settings(_env_file=None, broker_account_type="CASH"), state, "paper-owner")
+    assert _b101_resume(manual) == (
+        "ExecutionDisabledError",
+        "Configured MANUAL cannot be upgraded by resume-auto",
+    )
+    assert _b101_events(engine) == []
+
+
+def test_B101_resume_refuses_halted_state_with_exact_message(
+    engine: Engine, clock: FrozenClock
+) -> None:
+    state = SystemStateStore(engine, clock, RecordingNotifier())
+    modes = ModeStore(auto_settings(), state, "paper-owner")
+    modes.downgrade("HALT", actor="Owner")
+    assert state.current() == SystemState.HALTED
+    before = _b101_events(engine)
+    assert _b101_resume(modes) == (
+        "ExecutionDisabledError",
+        "Audited host reset is required before resuming entries",
+    )
+    assert _b101_events(engine) == before
