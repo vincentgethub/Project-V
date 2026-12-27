@@ -691,3 +691,99 @@ def test_B96_portfolio_sizer_uses_configured_volatility_anchor() -> None:
         context.prec = 80
         expected = (D("0.12") / sigma).quantize(D("0.000001"), rounding=ROUND_FLOOR)
     assert reduced._volatility == expected
+
+
+def _b97_prices(
+    start: str, middle: str, previous: str, end: str
+) -> tuple[tuple[Any, Decimal], ...]:
+    from datetime import date
+
+    values = [D("77")] * 127
+    values[0] = D(start)
+    values[-64] = D(middle)
+    values[-2] = D(previous)
+    values[-1] = D(end)
+    return tuple((date(2025, 1, 1) + timedelta(days=i), value) for i, value in enumerate(values))
+
+
+def _b97_return(stock: Any, benchmark: Any) -> tuple[Decimal | None, tuple[Any, ...]]:
+    try:
+        return relative_return(stock, benchmark), ()
+    except (DataIntegrityError, ArithmeticError, IndexError, TypeError) as exc:
+        return None, (type(exc).__name__, *exc.args)
+
+
+def test_B97_relative_return_averages_63_and_126_session_differences() -> None:
+    stock = _b97_prices("100", "200", "90", "250")
+    benchmark = _b97_prices("400", "100", "120", "200")
+    # 63 sessions: 250/200 - 200/100 = -0.75
+    # 126 sessions: 250/100 - 200/400 = 2
+    result, error = _b97_return(stock, benchmark)
+    assert error == ()
+    assert result == D("0.625")
+
+    reverse, error = _b97_return(benchmark, stock)
+    assert error == ()
+    assert reverse == D("-0.625")
+
+    same, error = _b97_return(stock, stock)
+    assert error == ()
+    assert same == D(0)
+
+
+@pytest.mark.parametrize("stock_extra, benchmark_extra", [(1, 0), (0, 1), (1, 1), (5, 2)])
+def test_B97_relative_return_ignores_sessions_before_the_127_session_window(
+    stock_extra: int, benchmark_extra: int
+) -> None:
+    stock = _b97_prices("100", "200", "90", "250")
+    benchmark = _b97_prices("400", "100", "120", "200")
+    first_day = stock[0][0]
+    longer_stock = (
+        tuple((first_day - timedelta(days=i), D("11")) for i in range(stock_extra, 0, -1)) + stock
+    )
+    longer_benchmark = (
+        tuple((first_day - timedelta(days=10 + i), D("13")) for i in range(benchmark_extra, 0, -1))
+        + benchmark
+    )
+    result, error = _b97_return(longer_stock, longer_benchmark)
+    assert error == ()
+    assert result == D("0.625")
+
+
+@pytest.mark.parametrize("index", [0, 63, 126])
+def test_B97_relative_return_refuses_mismatched_sessions_with_exact_message(index: int) -> None:
+    stock = _b97_prices("100", "200", "90", "250")
+    benchmark = list(_b97_prices("400", "100", "120", "200"))
+    day, price = benchmark[index]
+    if index == 126:
+        benchmark[index] = (day + timedelta(days=1), price)
+    elif index == 0:
+        benchmark[index] = (day - timedelta(days=1), price)
+    else:
+        del benchmark[index]
+        benchmark.insert(0, (benchmark[0][0] - timedelta(days=1), price))
+    result, error = _b97_return(stock, tuple(benchmark))
+    assert result is None
+    assert error == (
+        "DataIntegrityError",
+        "RS-01: return endpoints use different completed sessions",
+    )
+
+
+def test_B97_relative_return_uses_eighty_digit_precision() -> None:
+    from decimal import localcontext
+
+    stock = _b97_prices("3", "3", "3", "1")
+    benchmark = _b97_prices("1", "1", "1", "1")
+    result, error = _b97_return(stock, benchmark)
+    assert error == ()
+    expected = D(
+        "-0.66666666666666666666666666666666666666666666666666666666666666666666666666666665"
+    )
+    assert result == expected
+    with localcontext() as outer:
+        outer.prec = 10
+        again, error = _b97_return(stock, benchmark)
+        assert outer.prec == 10
+    assert error == ()
+    assert again == expected
