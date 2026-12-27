@@ -220,3 +220,271 @@ def test_RS_breadth_only_reduces_automatic_risk_off_entries(
     frame = PortfolioSizer(mapping, mapping, registry, policy, rows[-1][0])
     assert frame.assess("NVDA", D(8), 40, _snapshot(clock), auto=True).factors.qty == expected
     assert frame.assess("NVDA", D(8), 40, _snapshot(clock), auto=False).factors.qty == 40
+
+
+_B94_STOCKS = (
+    "AAPL",
+    "MSFT",
+    "NVDA",
+    "JNJ",
+    "JPM",
+    "AMZN",
+    "GOOGL",
+    "META",
+    "AVGO",
+    "ORCL",
+    "COST",
+    "WMT",
+    "PG",
+    "XOM",
+    "CVX",
+    "UNH",
+    "ABBV",
+    "HD",
+    "CAT",
+    "KO",
+    "QQQ",
+)
+
+
+def _b94_registry() -> InstrumentRegistry:
+    return InstrumentRegistry.from_csv(ROOT / "config")
+
+
+def _b94_prices(sectors: bool = True) -> dict[str, Any]:
+    mapping: dict[str, Any] = {"SPY": series(0), "NVDA": series(2)}
+    if sectors:
+        # XLB is strongest; XLK is sixth.
+        for index, etf in enumerate(sorted(SECTORS.values())):
+            mapping[etf] = series(20 - index)
+    return mapping
+
+
+def _b94_assess(
+    symbol: str,
+    mapping: dict[str, Any],
+    watchlist: tuple[str, ...] = (),
+    registry: InstrumentRegistry | None = None,
+    **policy: Any,
+) -> Any:
+    from pydantic import ValidationError
+
+    try:
+        return assess(
+            symbol,
+            mapping,
+            watchlist,
+            registry if registry is not None else _b94_registry(),
+            RelativeStrengthConfig.model_validate(policy),
+        )
+    except (DataIntegrityError, ValidationError, AttributeError, TypeError, KeyError) as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+    assert not failure, failure
+    return None
+
+
+def _b94_error(mapping: dict[str, Any], watchlist: tuple[str, ...] = ("NVDA",)) -> tuple[Any, ...]:
+    errors: list[tuple[Any, ...]] = []
+    try:
+        assess("NVDA", mapping, watchlist, _b94_registry(), RelativeStrengthConfig())
+    except DataIntegrityError as exc:
+        errors.append(tuple(exc.args))
+    assert len(errors) == 1, "assessment did not refuse the input"
+    return errors[0]
+
+
+@pytest.mark.parametrize("size", [1000, 1001])
+def test_B94_assess_universe_limit_is_inclusive(size: int) -> None:
+    mapping = _b94_prices()
+    for index in range(size - len(mapping)):
+        mapping[f"extra{index}"] = series(0, 1)
+    assert len(mapping) == size
+    if size == 1000:
+        result = _b94_assess("NVDA", mapping, ("NVDA",))
+        assert result.symbol == "NVDA"
+        assert result.relative_return == D("0.018822")
+    else:
+        assert _b94_error(mapping) == ("RS-01/02: bounded unique universe required",)
+
+
+def test_B94_assess_reports_exact_refusal_messages() -> None:
+    assert _b94_error(_b94_prices(), ("NVDA", "NVDA")) == (
+        "RS-01/02: bounded unique universe required",
+    )
+    missing = _b94_prices()
+    missing.pop("SPY")
+    assert _b94_error(missing) == ("RS-01: all-adjusted SPY benchmark is unavailable",)
+
+
+@pytest.mark.parametrize("watchlist", [(), ("NVDA",), ("AAPL",)])
+def test_B94_assess_returns_relative_return_inside_and_outside_watchlist(
+    watchlist: tuple[str, ...],
+) -> None:
+    mapping = _b94_prices()
+    mapping["AAPL"] = series(3)
+    result = _b94_assess("NVDA", mapping, watchlist)
+    # NVDA ends at 102.52; at -63 it is 101.26 and at -126 it is 100.
+    expected = ((D("102.52") / D("101.26") - 1) + (D("102.52") / D(100) - 1)) / 2
+    assert result.relative_return == expected.quantize(D("0.000001"))
+    assert result.relative_return == D("0.018822")
+    assert result.stock_percentile is None
+    assert result.sector_etf == "XLK"
+    assert result.sector_rank == 6
+    assert result.top_sectors == ("XLB", "XLC", "XLE", "XLF")
+    assert result.multiplier == D(1)
+    assert result.reason == "stock percentile n/a: fewer than 20 available symbols"
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_B94_assess_missing_return_and_unavailable_sectors(short: bool) -> None:
+    mapping = _b94_prices(sectors=False)
+    if short:
+        mapping["NVDA"] = series(2, 126)
+    else:
+        mapping.pop("NVDA")
+    result = _b94_assess(
+        "NVDA",
+        mapping,
+        min_stock_percentile=D(50),
+        sector_filter="half_size_outside",
+    )
+    assert result.relative_return is None
+    assert result.stock_percentile is None
+    assert result.sector_rank is None
+    assert result.top_sectors == ()
+    assert result.multiplier == D(0)
+    assert result.reason == (
+        "sector rank unavailable; stock percentile below threshold or unavailable; "
+        "outside top sectors or rank unavailable; "
+        "stock percentile n/a: fewer than 20 available symbols"
+    )
+    annotated = _b94_assess("NVDA", mapping)
+    assert annotated.multiplier == D(1)
+    assert annotated.reason == (
+        "sector rank unavailable; stock percentile n/a: fewer than 20 available symbols"
+    )
+
+
+def _b94_universe(slopes: list[int]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    mapping = _b94_prices()
+    watchlist = _B94_STOCKS[: len(slopes)]
+    for name, slope in zip(watchlist, slopes, strict=True):
+        mapping[name] = series(slope)
+    return mapping, watchlist
+
+
+def test_B94_assess_tied_returns_use_midrank_percentile() -> None:
+    # NVDA is index 2. Give AAPL and MSFT lower returns, and NVDA, JNJ, JPM equal returns.
+    slopes = [0, 1, 2, 2, 2] + list(range(3, 18))
+    mapping, watchlist = _b94_universe(slopes)
+    result = _b94_assess("NVDA", mapping, watchlist, top_n_sectors=6)
+    assert result.stock_percentile == D("15.789474")
+    assert result.multiplier == D(1)
+    assert result.reason == "all-adjusted sector and stock comparisons available"
+
+
+@pytest.mark.parametrize(
+    "threshold, multiplier, reason",
+    [
+        ("50", "1", "all-adjusted sector and stock comparisons available"),
+        ("50.000001", "0", "stock percentile below threshold or unavailable"),
+    ],
+)
+def test_B94_assess_percentile_equal_to_threshold_passes(
+    threshold: str, multiplier: str, reason: str
+) -> None:
+    slopes = list(range(21))
+    slopes[2], slopes[10] = slopes[10], slopes[2]
+    mapping, watchlist = _b94_universe(slopes)
+    result = _b94_assess(
+        "NVDA", mapping, watchlist, top_n_sectors=6, min_stock_percentile=D(threshold)
+    )
+    assert result.stock_percentile == D(50)
+    assert result.multiplier == D(multiplier)
+    assert result.reason == reason
+
+
+@pytest.mark.parametrize("threshold", ["0.5", "1"])
+def test_B94_assess_small_positive_percentile_threshold_is_active(threshold: str) -> None:
+    slopes = list(range(1, 21))
+    slopes[2] = 0
+    mapping, watchlist = _b94_universe(slopes)
+    result = _b94_assess(
+        "NVDA", mapping, watchlist, top_n_sectors=6, min_stock_percentile=D(threshold)
+    )
+    assert result.stock_percentile == D(0)
+    assert result.multiplier == D(0)
+    assert result.reason == "stock percentile below threshold or unavailable"
+
+
+def test_B94_assess_compares_threshold_at_eighty_digit_precision() -> None:
+    mapping, watchlist = _b94_universe(list(range(20)))
+    # NVDA has two lower returns out of 20: 200 / 19.
+    threshold = D(
+        "10.526315789473684210526315789473684210526315789473684210526315789473684210526316"
+    )
+    result = _b94_assess(
+        "NVDA", mapping, watchlist, top_n_sectors=6, min_stock_percentile=threshold
+    )
+    assert result.stock_percentile == D("10.526316")
+    assert result.multiplier == D(1)
+    assert result.reason == "all-adjusted sector and stock comparisons available"
+
+
+@pytest.mark.parametrize(
+    "mode, top_n, multiplier, reason",
+    [
+        ("half_size_outside", 6, "1", "stock percentile n/a: fewer than 20 available symbols"),
+        ("top_n", 6, "1", "stock percentile n/a: fewer than 20 available symbols"),
+        (
+            "half_size_outside",
+            5,
+            "0.5",
+            "outside top sectors or rank unavailable; "
+            "stock percentile n/a: fewer than 20 available symbols",
+        ),
+        (
+            "top_n",
+            5,
+            "0",
+            "outside top sectors or rank unavailable; "
+            "stock percentile n/a: fewer than 20 available symbols",
+        ),
+    ],
+)
+def test_B94_assess_sector_filter_includes_last_top_rank(
+    mode: str, top_n: int, multiplier: str, reason: str
+) -> None:
+    result = _b94_assess("NVDA", _b94_prices(), ("NVDA",), sector_filter=mode, top_n_sectors=top_n)
+    assert result.sector_etf == "XLK"
+    assert result.sector_rank == 6
+    assert result.multiplier == D(multiplier)
+    assert result.reason == reason
+
+
+def test_B94_assess_sector_etf_ranks_itself_and_stocks_use_gics_sector() -> None:
+    from backend.domain.models import AssetClass, Instrument
+
+    base = _b94_registry()
+    instruments = []
+    for name in sorted(base.symbols):
+        instrument = base.get(name)
+        if name == "XLK":
+            instrument = Instrument(
+                symbol="XLK",
+                asset_class=AssetClass.SECTOR_ETF,
+                gics_sector="UNKNOWN",
+                is_leveraged=False,
+                is_inverse=False,
+                tradable=True,
+            )
+        instruments.append(instrument)
+    registry = InstrumentRegistry(instruments)
+    mapping = _b94_prices()
+    mapping["XOM"] = series(1)
+    etf = _b94_assess("XLK", mapping, registry=registry)
+    assert (etf.sector_etf, etf.sector_rank) == ("XLK", 6)
+    stock = _b94_assess("XOM", mapping, registry=registry)
+    assert (stock.sector_etf, stock.sector_rank) == ("XLE", 3)
+    broad = _b94_assess("SPY", mapping, registry=registry)
+    assert (broad.sector_etf, broad.sector_rank) == (None, None)
