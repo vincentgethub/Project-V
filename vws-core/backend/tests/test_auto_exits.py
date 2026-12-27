@@ -2886,3 +2886,354 @@ async def test_B90b_protection_recovery_enter_refuses_with_exact_message(
         )
     finally:
         await recovered.close()
+
+
+class _B93RepairStop:
+    """Offline collaborators for AlpacaExecutor._repair_stop; no broker is contacted."""
+
+    def __init__(self, monkeypatch: "pytest.MonkeyPatch") -> None:
+        from datetime import UTC, datetime
+        from types import SimpleNamespace
+
+        from sqlalchemy import Table, create_engine
+        from sqlalchemy.orm import Session
+
+        from backend.execution import alpaca_executor as ae
+
+        self.now = datetime(2026, 9, 30, 15, 0, tzinfo=UTC)
+        self.engine = create_engine("sqlite://")
+        cast(Table, ExecutionOrderRecord.__table__).create(self.engine)
+        self.entry = ExecutionOrderRecord(
+            id=uuid4(),
+            seq=1,
+            created_at=self.now,
+            prev_hash="0" * 64,
+            row_hash="1" * 64,
+            order_id=uuid4(),
+            parent_execution_id=None,
+            client_order_id="vws-entry-b93",
+            account_id="offline-paper",
+            environment="PAPER",
+            symbol="NVDA",
+            role="ENTRY",
+            side="BUY",
+            order_type="LIMIT",
+            qty=3,
+            limit_price=Decimal("100.00"),
+            stop_price=Decimal("90.00"),
+            target_price=Decimal("120.00"),
+            time_in_force="GTC",
+            config_hash="a" * 64,
+            valid_until=None,
+        )
+        with Session(self.engine, expire_on_commit=False) as session:
+            session.add(self.entry)
+            session.commit()
+            session.expunge(self.entry)
+        self.qty = 3
+        self.lookups: list[str] = []
+        self.appended: list[dict[str, object]] = []
+        self.notices: list[tuple[object, ...]] = []
+        self.halts: list[tuple[object, str]] = []
+        self.confirmed: object = self.order()
+        self.approval = SimpleNamespace(
+            raise_id=UUID("12345678-1234-5678-1234-567812345678"),
+            old_stop=Decimal("90.00"),
+            new_stop=Decimal("95.00"),
+            quote_at=self.now,
+        )
+
+        async def verify_account() -> None:
+            return None
+
+        async def positions() -> dict[str, int]:
+            return {"NVDA": self.qty}
+
+        async def lookup(client_id: str) -> None:
+            self.lookups.append(client_id)
+            return None
+
+        def append(model: object, **fields: object) -> SimpleNamespace:
+            assert model is ExecutionOrderRecord
+            self.appended.append(dict(fields))
+            return SimpleNamespace(**fields)
+
+        async def submit(instruction: object, request: object, *, guard: object) -> None:
+            assert callable(guard)
+            guard()
+
+        async def read_bound(instruction: object) -> object:
+            return self.confirmed
+
+        async def trade_notice(text: object, urgent: object, order_id: object) -> None:
+            self.notices.append((text, urgent, order_id))
+
+        def halt(error: object) -> None:
+            self.halts.append((type(error).__name__, str(error)))
+
+        self.fake = SimpleNamespace(
+            state=SimpleNamespace(
+                engine=self.engine,
+                ledger=SimpleNamespace(append=append),
+                clock=SimpleNamespace(now=lambda: self.now),
+                halt_for_error=halt,
+            ),
+            settings=SimpleNamespace(
+                config_hash="a" * 64, stale_quote_seconds=30, telegram_mask_amounts=False
+            ),
+            store=object(),
+            environment="PAPER",
+            _verify_account=verify_account,
+            _positions=positions,
+            _lookup=lookup,
+            _submit=submit,
+            _read_bound=read_bound,
+            _trade_notice=trade_notice,
+        )
+        self.fake._quantity = lambda quantity: ae.AlpacaExecutor._quantity(
+            cast(ae.AlpacaExecutor, self.fake), quantity
+        )
+        monkeypatch.setattr(ae, "held_quantity", lambda session, entry_id: self.qty)
+        monkeypatch.setattr(ae, "current_stop", lambda session, entry: Decimal("90.00"))
+        monkeypatch.setattr(ae, "assert_auto_binding", lambda settings, store: None)
+
+    @staticmethod
+    def order(**changes: object) -> object:
+        from types import SimpleNamespace
+
+        values: dict[str, object] = {
+            "is_open": True,
+            "status": "new",
+            "order_type": "stop",
+            "stop_price": Decimal("90.00"),
+            "qty": 3,
+            "filled_qty": 0,
+            "legs": (),
+        }
+        values.update(changes)
+        return SimpleNamespace(**values)
+
+    def add_child(self, role: str, *, other_parent: bool = False) -> None:
+        from sqlalchemy import func
+        from sqlalchemy.orm import Session
+
+        with Session(self.engine) as session:
+            count = session.scalar(select(func.count()).select_from(ExecutionOrderRecord)) or 0
+            parent = self.entry.id
+            if other_parent:
+                parent = uuid4()
+            session.add(
+                ExecutionOrderRecord(
+                    id=uuid4(),
+                    seq=count + 1,
+                    created_at=self.now,
+                    prev_hash="0" * 64,
+                    row_hash="2" * 64,
+                    order_id=self.entry.order_id,
+                    parent_execution_id=parent,
+                    client_order_id=f"vws-child-{count}",
+                    account_id="offline-paper",
+                    environment="PAPER",
+                    symbol="NVDA",
+                    role=role,
+                    side="SELL",
+                    order_type="STOP",
+                    qty=3,
+                    limit_price=None,
+                    stop_price=Decimal("90.00"),
+                    target_price=None,
+                    time_in_force="GTC",
+                    config_hash="a" * 64,
+                    valid_until=None,
+                )
+            )
+            session.commit()
+
+    async def run(self, **options: object) -> tuple[object, Exception | None]:
+        from collections.abc import Callable
+
+        from backend.execution.alpaca_executor import AlpacaExecutor
+
+        method = cast(Callable[..., Awaitable[object]], AlpacaExecutor._repair_stop)
+        try:
+            result = await method(self.fake, self.entry, self.qty, **options)
+        except Exception as error:
+            return None, error
+        return result, None
+
+    def assert_success(self, outcome: tuple[object, Exception | None]) -> None:
+        result, error = outcome
+        assert error is None, f"repair raised {type(error).__name__}: {error}; halts={self.halts}"
+        assert result is self.confirmed
+        assert self.halts == []
+
+    def assert_halt(self, outcome: tuple[object, Exception | None], message: str) -> None:
+        result, error = outcome
+        assert result is None
+        assert type(error) is ReconciliationError, f"unexpected outcome: {error!r}"
+        assert str(error) == "Protective stop could not be confirmed; HALTED"
+        assert self.halts == [("ReconciliationError", message)]
+
+
+class _B93Scope:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.monkeypatch = monkeypatch
+        self.scope: _B93RepairStop | None = None
+
+    def __enter__(self) -> _B93RepairStop:
+        self.scope = _B93RepairStop(self.monkeypatch)
+        return self.scope
+
+    def __exit__(self, *args: object) -> None:
+        if self.scope is not None:
+            self.scope.engine.dispose()
+
+
+_b93_scope = _B93Scope
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "roles,expected",
+    [
+        ((), 1),
+        (("REPAIR",), 2),
+        (("EXIT",), 2),
+        (("REPAIR", "EXIT", "STOP", "TARGET"), 3),
+        (("STOP", "TARGET"), 1),
+    ],
+)
+async def test_B93_repair_stop_numbers_only_this_entrys_repair_and_exit_attempts(
+    monkeypatch: pytest.MonkeyPatch, roles: tuple[str, ...], expected: int
+) -> None:
+    with _b93_scope(monkeypatch) as s:
+        for role in roles:
+            s.add_child(role)
+        s.add_child("REPAIR", other_parent=True)
+        s.add_child("EXIT", other_parent=True)
+        s.assert_success(await s.run())
+        client_id = f"vws-x-entry-b93-{expected}"
+        assert s.lookups == [client_id]
+        assert len(s.appended) == 1
+        assert s.appended[0].get("client_order_id") == client_id
+        assert s.notices == [
+            (
+                "PAPER · Stop repaired for 3 NVDA at $90.00 (at broker).",
+                True,
+                s.entry.order_id,
+            )
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", [Decimal("90.00"), Decimal("93.00"), Decimal("95.00")])
+async def test_B93_repair_stop_accepts_approved_repair_levels_including_upper_bound(
+    monkeypatch: pytest.MonkeyPatch, level: Decimal
+) -> None:
+    with _b93_scope(monkeypatch) as s:
+        s.assert_success(await s.run(approval=s.approval, repair=True, repair_level=level))
+        client_id = "vws-m-12345678123456781234567812345678-r"
+        assert s.lookups == [client_id]
+        assert len(s.appended) == 1
+        assert s.appended[0].get("client_order_id") == client_id
+        assert s.appended[0].get("stop_price") == level
+        assert s.appended[0].get("order_type") == "STOP"
+        assert s.notices == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["no_approval", "not_repair", "below", "above"])
+async def test_B93_repair_stop_refuses_repair_level_outside_approved_repair(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    with _b93_scope(monkeypatch) as s:
+        approval = None if case == "no_approval" else s.approval
+        level = {"below": Decimal("89.99"), "above": Decimal("95.01")}.get(case, Decimal("93.00"))
+        result, error = await s.run(
+            approval=approval, repair=case != "not_repair", repair_level=level
+        )
+        assert result is None
+        assert type(error) is ReconciliationError, f"unexpected outcome: {error!r}"
+        assert str(error) == "EX-05: repair cannot lower proved protection"
+        assert s.lookups == [] and s.appended == [] and s.halts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["held", "suspended", "pending_cancel"])
+async def test_B93_repair_stop_halts_when_submitted_stop_is_not_active(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    with _b93_scope(monkeypatch) as s:
+        s.confirmed = s.order(status=status)
+        s.assert_halt(await s.run(), "Submitted protective stop is not confirmed active")
+        assert s.notices == [
+            (
+                "PAPER · HALTED: stop repair failed for NVDA; inspect broker protection urgently.",
+                True,
+                s.entry.order_id,
+            )
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing", "closed"])
+async def test_B93_repair_stop_halts_when_submitted_stop_is_missing_or_closed(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    with _b93_scope(monkeypatch) as s:
+        s.confirmed = None if case == "missing" else s.order(is_open=False)
+        s.assert_halt(await s.run(), "Submitted protective stop is not confirmed active")
+        assert s.notices == [
+            (
+                "PAPER · HALTED: stop repair failed for NVDA; inspect broker protection urgently.",
+                True,
+                s.entry.order_id,
+            )
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", [0, 30])
+async def test_B93_repair_stop_accepts_active_oco_child_up_to_quote_age_limit(
+    monkeypatch: pytest.MonkeyPatch, age: int
+) -> None:
+    with _b93_scope(monkeypatch) as s:
+        s.approval.quote_at = s.now - timedelta(seconds=age)
+        child = s.order(stop_price=Decimal("95.00"))
+        s.confirmed = s.order(order_type="limit", legs=(child,))
+        s.assert_success(await s.run(approval=s.approval))
+        assert s.lookups == ["vws-m-12345678123456781234567812345678"]
+        assert len(s.appended) == 1
+        assert s.appended[0].get("order_type") == "LIMIT"
+        assert s.notices == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["held", "suspended", "pending_cancel"])
+async def test_B93_repair_stop_halts_when_oco_stop_child_is_not_active(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    with _b93_scope(monkeypatch) as s:
+        child = s.order(stop_price=Decimal("95.00"), status=status)
+        s.confirmed = s.order(order_type="limit", legs=(child,))
+        s.assert_halt(
+            await s.run(approval=s.approval), "EX-05: OCO stop child is not confirmed active"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "child_qty,filled,active",
+    [(5, 2, True), (2, 1, False), (3, 0, True), (4, 0, False)],
+)
+async def test_B93_repair_stop_checks_remaining_quantity_of_oco_stop_child(
+    monkeypatch: pytest.MonkeyPatch, child_qty: int, filled: int, active: bool
+) -> None:
+    with _b93_scope(monkeypatch) as s:
+        child = s.order(stop_price=Decimal("95.00"), qty=child_qty, filled_qty=filled)
+        s.confirmed = s.order(order_type="limit", legs=(child,))
+        outcome = await s.run(approval=s.approval)
+        if active:
+            s.assert_success(outcome)
+        else:
+            s.assert_halt(outcome, "EX-05: OCO stop child is not confirmed active")
