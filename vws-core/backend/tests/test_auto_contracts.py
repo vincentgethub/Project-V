@@ -1783,3 +1783,213 @@ async def test_AX_final_freshness_guard_uses_both_inclusive_stale_limits(
         h.state.ledger.verify_chain()
     finally:
         await built.close()
+
+
+class _B95Stream:
+    """Isolated stream collaborators; records every external effect in order."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        from backend.execution import alpaca_executor
+
+        self.calls: list[tuple[Any, ...]] = []
+        self.engine = object()
+        self.broker = SimpleNamespace(
+            client_order_id="client-1", order_id="broker-1", symbol="NVDA"
+        )
+        self.instructions: list[Any] = [
+            SimpleNamespace(id="instruction-1", client_order_id="client-1")
+        ]
+        self.proved: dict[str, Any] = {}
+        self.after_prepare: dict[str, Any] | None = None
+        self.timeouts: list[Any] = []
+        self.order = {"id": "broker-1"}
+
+        def parse(raw: object) -> Any:
+            self.calls.append(("parse", raw))
+            return self.broker
+
+        def database(engine: object) -> Any:
+            assert engine is self.engine
+            return nullcontext("session")
+
+        def bindings(session: object) -> dict[str, Any]:
+            assert session == "session"
+            self.calls.append(("bindings",))
+            return dict(self.proved)
+
+        async def prepare(*args: Any, **kwargs: Any) -> None:
+            self.calls.append(("prepare", args, kwargs))
+            if self.after_prepare is not None:
+                self.proved = dict(self.after_prepare)
+
+        async def capture() -> None:
+            self.calls.append(("capture", self.stream._update_lock.locked()))
+
+        async def reconcile() -> None:
+            self.calls.append(("reconcile", self.stream._update_lock.locked()))
+
+        def halt(error: Exception) -> None:
+            self.calls.append(("halt", type(error).__name__, error.args))
+
+        async def notify(*args: Any, **kwargs: Any) -> None:
+            self.calls.append(("notify", args, kwargs))
+
+        original_timeout = asyncio.timeout
+
+        def timeout(delay: float | None) -> asyncio.Timeout:
+            self.timeouts.append(delay)
+            return original_timeout(delay)
+
+        monkeypatch.setattr(alpaca_executor, "parse_order", parse)
+        monkeypatch.setattr(alpaca_executor, "DatabaseSession", database)
+        monkeypatch.setattr(alpaca_executor, "bindings", bindings)
+        monkeypatch.setattr(asyncio, "timeout", timeout)
+
+        self.stream: Any = object.__new__(ManagedTradingStream)
+        self.stream._update_lock = asyncio.Lock()
+        self.stream.capture_fills = capture
+        self.stream.executor = cast(
+            Any,
+            SimpleNamespace(
+                state=SimpleNamespace(engine=self.engine, halt_for_error=halt),
+                environment="PAPER",
+                _instructions=lambda: list(self.instructions),
+                prepare_fills=prepare,
+                reconcile=reconcile,
+                notify=notify,
+            ),
+        )
+
+    def message(self, event: str = "fill") -> dict[str, Any]:
+        return {"stream": "trade_updates", "data": {"event": event, "order": self.order}}
+
+    async def run(self, message: object) -> list[tuple[str, tuple[Any, ...], bool]]:
+        errors: list[tuple[str, tuple[Any, ...], bool]] = []
+        try:
+            await self.stream._update(message)
+        except Exception as exc:
+            errors.append((type(exc).__name__, exc.args, exc.__suppress_context__))
+        assert not self.stream._update_lock.locked()
+        return errors
+
+    async def assert_success(self, message: object, prepared: bool = False) -> None:
+        assert await self.run(message) == []
+        expected: list[tuple[Any, ...]] = [("parse", self.order), ("bindings",)]
+        if prepared:
+            expected.extend([("prepare", (("NVDA",),), {}), ("bindings",)])
+        expected.extend([("capture", True), ("reconcile", True)])
+        assert self.calls == expected
+        assert self.timeouts == [600]
+
+    async def assert_halted(
+        self, message: object, error_type: str, error_text: str, prefix: list[tuple[Any, ...]]
+    ) -> None:
+        assert await self.run(message) == [
+            ("ReconciliationError", ("Trade update failed closed",), True)
+        ]
+        assert self.calls == [
+            *prefix,
+            ("halt", error_type, (error_text,)),
+            (
+                "notify",
+                ("PAPER · HALTED: trade update could not be reconciled.", True),
+                {},
+            ),
+        ]
+        assert self.timeouts == []
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "new",
+        "accepted",
+        "pending_new",
+        "fill",
+        "partial_fill",
+        "canceled",
+        "expired",
+        "rejected",
+        "pending_cancel",
+        "stopped",
+        "suspended",
+        "done_for_day",
+        "order_cancel_rejected",
+        "order_replace_rejected",
+        "replaced",
+    ],
+)
+@pytest.mark.asyncio
+async def test_B95_stream_update_accepts_supported_events_for_matching_client_id(
+    monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    h = _B95Stream(monkeypatch)
+    await h.assert_success(h.message(event))
+
+
+@pytest.mark.parametrize("case", ["wrong_stream", "missing_stream", "not_a_dict"])
+@pytest.mark.asyncio
+async def test_B95_stream_update_halts_on_unverifiable_envelope(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    h = _B95Stream(monkeypatch)
+    message: object = h.message()
+    if case == "wrong_stream":
+        message = {"stream": "account_updates", "data": {"event": "fill", "order": h.order}}
+    elif case == "missing_stream":
+        message = {"data": {"event": "fill", "order": h.order}}
+    else:
+        message = ["trade_updates"]
+    await h.assert_halted(
+        message, "DataIntegrityError", "Trade update envelope is unverifiable", []
+    )
+
+
+@pytest.mark.parametrize("matching", [True, False])
+@pytest.mark.asyncio
+async def test_B95_stream_update_uses_proved_broker_binding(
+    monkeypatch: pytest.MonkeyPatch, matching: bool
+) -> None:
+    from types import SimpleNamespace
+
+    h = _B95Stream(monkeypatch)
+    h.instructions = [SimpleNamespace(id="instruction-1", client_order_id="other-client")]
+    h.proved = {
+        "instruction-1": SimpleNamespace(order_id="broker-1" if matching else "broker-other")
+    }
+    if matching:
+        await h.assert_success(h.message())
+    else:
+        await h.assert_halted(
+            h.message(),
+            "ReconciliationError",
+            "Unbound trade update; use a separate manual account",
+            [("parse", h.order), ("bindings",), ("prepare", (("NVDA",),), {}), ("bindings",)],
+        )
+
+
+@pytest.mark.parametrize("discovered", ["matching", "unrelated", "none"])
+@pytest.mark.asyncio
+async def test_B95_stream_update_rechecks_bindings_after_preparing_fills(
+    monkeypatch: pytest.MonkeyPatch, discovered: str
+) -> None:
+    from types import SimpleNamespace
+
+    h = _B95Stream(monkeypatch)
+    h.instructions = []
+    if discovered == "matching":
+        h.after_prepare = {"child": SimpleNamespace(order_id="broker-1")}
+    elif discovered == "unrelated":
+        h.after_prepare = {"child": SimpleNamespace(order_id="broker-other")}
+    if discovered == "matching":
+        await h.assert_success(h.message(), prepared=True)
+    else:
+        await h.assert_halted(
+            h.message(),
+            "ReconciliationError",
+            "Unbound trade update; use a separate manual account",
+            [("parse", h.order), ("bindings",), ("prepare", (("NVDA",),), {}), ("bindings",)],
+        )
