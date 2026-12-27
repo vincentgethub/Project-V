@@ -488,3 +488,206 @@ def test_B94_assess_sector_etf_ranks_itself_and_stocks_use_gics_sector() -> None
     assert (stock.sector_etf, stock.sector_rank) == ("XLE", 3)
     broad = _b94_assess("SPY", mapping, registry=registry)
     assert (broad.sector_etf, broad.sector_rank) == (None, None)
+
+
+def _b96_rows(values: list[str] | tuple[str, ...]) -> Any:
+    from datetime import date
+
+    # Every series ends on the same completed session, 2025-07-19.
+    end = date(2025, 1, 1) + timedelta(days=199)
+    return tuple((end - timedelta(days=len(values) - 1 - i), D(v)) for i, v in enumerate(values))
+
+
+def _b96_registry() -> InstrumentRegistry:
+    return InstrumentRegistry.from_csv(ROOT / "config")
+
+
+def _b96_config(
+    watchlist: tuple[str, ...] = ("NVDA",),
+    vol_anchor: str = "0.16",
+    use_breadth: bool = False,
+) -> YamlConfig:
+    base = load_yaml_config(ROOT / "config/config.yaml", allowed_symbols=_b96_registry().symbols)
+    data = base.model_dump()
+    data["watchlist"] = watchlist
+    data["pr"] = {**data.get("pr", {}), "vol_anchor": D(vol_anchor)}
+    data["rs"] = {**data.get("rs", {}), "use_breadth": use_breadth}
+    return YamlConfig.model_validate(data)
+
+
+def _b96_build(
+    split: dict[str, Any],
+    all_prices: dict[str, Any] | None = None,
+    *,
+    config: YamlConfig | None = None,
+    registry: InstrumentRegistry | None = None,
+    session: Any = None,
+) -> tuple[PortfolioSizer | None, tuple[Any, ...]]:
+    from datetime import date
+
+    if session is None:
+        session = date(2025, 1, 1) + timedelta(days=199)
+    try:
+        sizer = PortfolioSizer(
+            split,
+            split if all_prices is None else all_prices,
+            registry if registry is not None else _b96_registry(),
+            config if config is not None else _b96_config(),
+            session,
+        )
+    except (DataIntegrityError, AttributeError, TypeError, KeyError, IndexError) as exc:
+        return None, (type(exc).__name__, *exc.args)
+    return sizer, ()
+
+
+def _b96_ok(
+    split: dict[str, Any],
+    all_prices: dict[str, Any] | None = None,
+    *,
+    config: YamlConfig | None = None,
+    registry: InstrumentRegistry | None = None,
+    session: Any = None,
+) -> PortfolioSizer:
+    sizer, error = _b96_build(split, all_prices, config=config, registry=registry, session=session)
+    assert error == ()
+    assert sizer is not None
+    return sizer
+
+
+def _b96_spy() -> Any:
+    return _b96_rows(["100"] * 199 + ["150"])
+
+
+def test_B96_portfolio_sizer_keeps_split_and_adjusted_frames_separate() -> None:
+    spy = _b96_spy()
+    adjusted = _b96_rows(["90"] * 199 + ["140"])
+    watch = _b96_rows(["100"] * 49 + ["120"])
+    split = {"SPY": spy, "NVDA": watch}
+    all_prices = {"SPY": adjusted}
+    sizer = _b96_ok(split, all_prices, config=_b96_config(("NVDA",), use_breadth=True))
+    assert dict(sizer._split) == split
+    assert dict(sizer._all) == {"SPY": adjusted[-127:]}
+    assert len(sizer._all.get("SPY", ())) == 127
+    assert sizer.session == spy[-1][0]
+    # EMA200 seed is the mean of the first 200 prices.
+    assert sizer._average == D("100.25")
+    assert sizer._spy_close == D("150")
+    assert sizer._breadth == D("1.000000")
+    assert sizer._regime == "RISK_ON"
+    split.pop("NVDA")
+    all_prices.clear()
+    assert set(sizer._split) == {"SPY", "NVDA"}
+    assert set(sizer._all) == {"SPY"}
+
+
+@pytest.mark.parametrize("side", ["split", "all"])
+@pytest.mark.parametrize("size", [1000, 1001])
+def test_B96_portfolio_sizer_universe_limit_is_inclusive(side: str, size: int) -> None:
+    from backend.domain.models import AssetClass, Instrument
+
+    spy = _b96_spy()
+    short = spy[-1:]
+    names = [f"T{i}" for i in range(size - 1)]
+    registry = InstrumentRegistry(
+        [
+            Instrument(
+                symbol=name,
+                asset_class=AssetClass.STOCK,
+                gics_sector="Energy",
+                is_leveraged=False,
+                is_inverse=False,
+                tradable=True,
+            )
+            for name in ["SPY", *names]
+        ]
+    )
+    large: dict[str, Any] = {"SPY": spy}
+    large.update({name: short for name in names})
+    small: dict[str, Any] = {"SPY": spy}
+    split, adjusted = (large, small) if side == "split" else (small, large)
+    config = _b96_config(("SPY",))
+    if size == 1000:
+        sizer = _b96_ok(split, adjusted, config=config, registry=registry)
+        assert max(len(sizer._split), len(sizer._all)) == 1000
+    else:
+        sizer_or_none, error = _b96_build(split, adjusted, config=config, registry=registry)
+        assert sizer_or_none is None
+        assert error == (
+            "DataIntegrityError",
+            "PR/RS: bounded completed-session sizing inputs required",
+        )
+
+
+@pytest.mark.parametrize(
+    "case, message",
+    [
+        ("datetime", "PR/RS: bounded completed-session sizing inputs required"),
+        ("string", "PR/RS: bounded completed-session sizing inputs required"),
+        ("split_tail", "PR/RS: price series has another completed tail"),
+        ("all_tail", "PR/RS: price series has another completed tail"),
+        ("missing_spy", "PR/RS: candidate or SPY evidence is unavailable"),
+        ("short_spy", "RS-04: SPY EMA200 is unavailable"),
+    ],
+)
+def test_B96_portfolio_sizer_refuses_invalid_frames_with_exact_message(
+    case: str, message: str
+) -> None:
+    from datetime import datetime
+
+    spy = _b96_spy()
+    split: dict[str, Any] = {"SPY": spy}
+    adjusted: dict[str, Any] = {"SPY": spy}
+    session: Any = spy[-1][0]
+    if case == "datetime":
+        session = datetime(2025, 7, 19)
+    elif case == "string":
+        session = str(session)
+    elif case == "split_tail":
+        split = {"SPY": spy[:-1]}
+    elif case == "all_tail":
+        adjusted = {"SPY": spy[:-1]}
+    elif case == "missing_spy":
+        split = {"NVDA": spy}
+    elif case == "short_spy":
+        split = {"SPY": spy[1:]}
+    sizer, error = _b96_build(split, adjusted, session=session)
+    assert sizer is None
+    assert error == ("DataIntegrityError", message)
+
+
+def test_B96_portfolio_sizer_breadth_uses_final_close_and_fifty_sessions() -> None:
+    spy = _b96_rows(["120"] * 198 + ["130", "80"])
+    up = _b96_rows(["100"] * 49 + ["120"])
+    down = _b96_rows(["100"] * 49 + ["80"])
+    flat = _b96_rows(["100"] * 50)
+    config = _b96_config(("NVDA", "AAPL", "MSFT"), use_breadth=True)
+    sizer = _b96_ok({"SPY": spy, "NVDA": up, "AAPL": down, "MSFT": flat}, config=config)
+    assert sizer._breadth == D("0.333333")
+    assert sizer._average == D("119.85")
+    assert sizer._spy_close == D("80")
+    assert sizer._regime == "RISK_OFF"
+
+    short = _b96_ok(
+        {"SPY": spy, "NVDA": up[1:], "AAPL": down, "MSFT": flat},
+        config=_b96_config(("NVDA", "AAPL", "MSFT")),
+    )
+    assert short._breadth is None
+    assert short._regime == "RISK_OFF"
+
+
+def test_B96_portfolio_sizer_uses_configured_volatility_anchor() -> None:
+    spy = _b96_rows(["100", "101"] * 100)
+    default = _b96_ok({"SPY": spy}, config=_b96_config(("SPY",), vol_anchor="0.16"))
+    reduced = _b96_ok({"SPY": spy}, config=_b96_config(("SPY",), vol_anchor="0.12"))
+    assert D("0.25") < reduced._volatility < default._volatility < D(1)
+
+    from decimal import ROUND_FLOOR, localcontext
+
+    from backend.indicators.portfolio import volatility
+
+    sigma, anchor = volatility(spy, D("0.12"))
+    assert anchor == D("0.12")
+    with localcontext() as context:
+        context.prec = 80
+        expected = (D("0.12") / sigma).quantize(D("0.000001"), rounding=ROUND_FLOOR)
+    assert reduced._volatility == expected
