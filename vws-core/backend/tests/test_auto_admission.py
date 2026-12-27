@@ -2704,3 +2704,35 @@ async def test_B90b_enter_known_order_recovery_orders_existing_entries_by_seq(
         ]
     finally:
         await built.close()
+
+
+def test_B99_live_ceiling_total_open_risk_multiplies_by_proposal_quantity(
+    harness: Harness,
+) -> None:
+    # Three shares risk (100 - 99) x 3 = 3; the total open-risk cap is 0.0002 x 10000 = 2.
+    settings, _, portfolio = b44_inputs(harness, live_max_open_risk=Decimal("0.0002"))
+    proposal = make_proposal(
+        qty=3, stop_price=Decimal(99), target_price=Decimal(103), account_id="offline-paper"
+    )
+    assert b44_reasons(settings, proposal, portfolio, 0) == ("AX-42: live total open-risk ceiling",)
+    two = make_proposal(
+        qty=2, stop_price=Decimal(99), target_price=Decimal(103), account_id="offline-paper"
+    )
+    assert b44_reasons(settings, two, portfolio, 0) == ()
+
+
+def test_B99_live_ceiling_gross_exposure_adds_positions_and_pending_buys(
+    harness: Harness,
+) -> None:
+    from backend.domain.models import OpenOrder
+
+    # Held 50 + pending BUY 20 + new entry 100 = 170, above the 150 gross cap.
+    settings, proposal, portfolio = b44_inputs(
+        harness, live_max_gross_exposure_pct=Decimal("0.015")
+    )
+    pending = (OpenOrder(symbol="MSFT", side=Side.BUY, qty=1, limit_price=Decimal(20)),)
+    held = {"NVDA": Position(qty=1, avg_cost=Decimal(50), last_price=Decimal(50))}
+    only_pending = portfolio.model_copy(update={"open_orders": pending})
+    assert b44_reasons(settings, proposal, only_pending, 0) == ()
+    combined = portfolio.model_copy(update={"positions": held, "open_orders": pending})
+    assert b44_reasons(settings, proposal, combined, 0) == ("AX-42: live gross-exposure ceiling",)
