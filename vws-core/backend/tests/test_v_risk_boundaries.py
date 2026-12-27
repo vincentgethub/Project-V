@@ -787,3 +787,190 @@ def test_B97_relative_return_uses_eighty_digit_precision() -> None:
         assert outer.prec == 10
     assert error == ()
     assert again == expected
+
+
+def _b98_series(n: int = 100, mode: str = "same") -> Any:
+    from datetime import date
+
+    end = date(2025, 1, 1) + timedelta(days=199)
+    price = D(100)
+    rows = []
+    for i in range(n):
+        if i:
+            x = (i * 7) % 13 - 6
+            y = (i * 5) % 11 - 5
+            if mode == "same":
+                change = D(x) / 100
+            elif mode == "partial":
+                change = D(x) / 100 + D(y) / 30
+            else:
+                change = -D(x) / 100
+            price = (price * (1 + change)).quantize(D("0.01"))
+        rows.append((end - timedelta(days=n - 1 - i), price))
+    return tuple(rows)
+
+
+def _b98_config(**sections: Any) -> YamlConfig:
+    data = _b96_config(("NVDA",)).model_dump()
+    for section, values in sections.items():
+        if section == "watchlist":
+            data["watchlist"] = values
+        else:
+            data[section] = {**data.get(section, {}), **values}
+    return YamlConfig.model_validate(data)
+
+
+def _b98_assess(
+    sizer: PortfolioSizer,
+    holdings: dict[str, int] | None = None,
+    *,
+    symbol: str = "NVDA",
+    auto: Any = False,
+) -> tuple[Any, tuple[Any, ...]]:
+    from datetime import UTC, datetime
+
+    from pydantic import ValidationError
+
+    from backend.domain.models import AccountType, PortfolioSnapshot
+
+    book = PortfolioSnapshot(
+        account_id="paper-account",
+        account_type=AccountType.CASH,
+        as_of=datetime(2025, 7, 19, 21, tzinfo=UTC),
+        equity=D(10000),
+        cash=D(10000),
+        settled_cash=D(10000),
+        positions={name: _position(qty) for name, qty in (holdings or {}).items()},
+        open_orders=(),
+        high_water_mark=D(10000),
+        day_start_equity=D(10000),
+    )
+    try:
+        return sizer.assess(symbol, D(8), 40, book, auto=auto), ()
+    except (DataIntegrityError, ValidationError, IndexError, KeyError, TypeError) as exc:
+        return None, (type(exc).__name__, *exc.args)
+
+
+def _b98_ok(
+    sizer: PortfolioSizer,
+    holdings: dict[str, int] | None = None,
+) -> Any:
+    result, error = _b98_assess(sizer, holdings)
+    assert error == ()
+    assert result is not None
+    return result
+
+
+def test_B98_portfolio_assess_reports_exact_refusal_messages() -> None:
+    from typing import cast
+
+    rows = _b98_series()
+    sizer = _b96_ok({"SPY": _b96_spy(), "NVDA": rows})
+    result, error = _b98_assess(sizer, auto=cast(Any, 1))
+    assert result is None
+    assert error == ("DataIntegrityError", "PR/RS: explicit automatic-mode identity required")
+
+    result, error = _b98_assess(sizer, symbol="AAPL")
+    assert result is None
+    assert error == ("DataIntegrityError", "PR/RS: candidate or SPY evidence is unavailable")
+
+
+@pytest.mark.parametrize(
+    "count, expected",
+    [(0, "1"), (1, "0.75"), (2, "0.5"), (3, "0.25"), (4, "0.25")],
+)
+def test_B98_portfolio_assess_counts_each_correlated_holding_up_to_cap(
+    count: int, expected: str
+) -> None:
+    rows = _b98_series()
+    names = ("AAPL", "JNJ", "JPM", "MSFT")[:count]
+    split: dict[str, Any] = {"SPY": _b96_spy(), "NVDA": rows}
+    split.update({name: rows for name in names})
+    # A closed position comes first and must not end the scan of later holdings.
+    holdings = {"AMZN": 0}
+    holdings.update({name: 1 for name in names})
+    result = _b98_ok(_b96_ok(split), holdings)
+    assert result.factors.correlation == D(expected)
+    assert result.correlation_unknown is False
+
+
+def test_B98_portfolio_assess_correlation_window_uses_last_61_observations() -> None:
+    rows = _b98_series(100)
+    result = _b98_ok(
+        _b96_ok({"SPY": _b96_spy(), "NVDA": rows, "AAPL": rows}),
+        {"AAPL": 1},
+    )
+    assert result.factors.correlation == D("0.75")
+    assert result.correlation_unknown is False
+
+
+@pytest.mark.parametrize("extended", ["candidate", "holding"])
+def test_B98_portfolio_assess_excludes_return_before_correlation_window(extended: str) -> None:
+    from datetime import date
+
+    end = date(2025, 1, 1) + timedelta(days=199)
+    # Days 0..50 are shared. The later observations fall on different days,
+    # except for the final session, so they add no shared return.
+    long_days = list(range(51)) + list(range(52, 73, 2))
+    short_days = list(range(51)) + list(range(51, 69, 2)) + [72]
+    assert len(long_days) == 62
+    assert len(short_days) == 61
+
+    def make(days: list[int]) -> Any:
+        return tuple(
+            (end - timedelta(days=72 - day), D(100 + (index * 7) % 11))
+            for index, day in enumerate(days)
+        )
+
+    long_rows, short_rows = make(long_days), make(short_days)
+    candidate, holding = (
+        (long_rows, short_rows) if extended == "candidate" else (short_rows, long_rows)
+    )
+    result = _b98_ok(
+        _b96_ok({"SPY": _b96_spy(), "NVDA": candidate, "AAPL": holding}),
+        {"AAPL": 1},
+    )
+    # Only 49 shared returns lie inside both 61-observation windows; 50 are required.
+    assert result.correlation_unknown is True
+    assert result.factors.correlation == D("0.75")
+
+
+def test_B98_portfolio_assess_correlation_threshold_is_inclusive() -> None:
+    from backend.indicators.portfolio import correlation
+
+    candidate = _b98_series(100)
+    holding = _b98_series(100, "partial")
+    observed = correlation(candidate[-61:], holding[-61:])
+    assert observed == D("0.590685")
+    split = {"SPY": _b96_spy(), "NVDA": candidate, "AAPL": holding}
+
+    equal = _b98_ok(
+        _b96_ok(split, config=_b98_config(pr={"corr_threshold": D("0.590685")})),
+        {"AAPL": 1},
+    )
+    assert equal.factors.correlation == D("0.75")
+    assert equal.correlation_unknown is False
+
+    above = _b98_ok(
+        _b96_ok(split, config=_b98_config(pr={"corr_threshold": D("0.590686")})),
+        {"AAPL": 1},
+    )
+    assert above.factors.correlation == D(1)
+    assert above.correlation_unknown is False
+
+
+def test_B98_portfolio_assess_returns_breadth_strength_and_configured_minimum() -> None:
+    spy = _b96_spy()
+    up = _b96_rows(["100"] * 49 + ["120"])
+    down = _b96_rows(["100"] * 49 + ["80"])
+    config = _b98_config(
+        watchlist=("NVDA", "AAPL"),
+        rs={"use_breadth": True, "min_stock_percentile": D(50)},
+        sizing={"min_multiplier": D("0.6")},
+    )
+    result = _b98_ok(_b96_ok({"SPY": spy, "NVDA": up, "AAPL": down}, config=config))
+    assert result.breadth == D("0.500000")
+    assert result.regime == "RISK_ON"
+    assert result.relative_strength.multiplier == D(0)
+    assert result.factors.relative_strength == D(0)
+    assert result.factors.minimum == D("0.6")
