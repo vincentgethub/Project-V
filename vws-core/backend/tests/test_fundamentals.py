@@ -848,3 +848,127 @@ def test_FA_unvalidated_issuer_is_rejected_with_the_exact_public_audit_message()
         fa.compute_fundamentals(invalid, evidence(synthetic()), AS_OF)
     assert type(caught.value) is DataIntegrityError
     assert str(caught.value) == message
+
+
+def _b100_row(**changes: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "form": "10-Q",
+        "filed": "2026-07-20",
+        "start": "2026-04-01",
+        "end": "2026-06-30",
+        "val": 100,
+    }
+    row.update(changes)
+    return row
+
+
+def _b100_facts(concept: Any) -> tuple[Any, tuple[Any, ...]]:
+    data = {"facts": {"us-gaap": {"Revenues": concept}}}
+    try:
+        result = fa._facts(data, date(2026, 10, 5))
+    except (DataIntegrityError, AttributeError, TypeError, KeyError) as exc:
+        return None, (type(exc).__name__, *exc.args)
+    return result.get("Revenues"), ()
+
+
+def _b100_rows(*rows: dict[str, Any]) -> dict[str, Any]:
+    return {"units": {"USD": list(rows)}}
+
+
+@pytest.mark.parametrize(
+    "concept",
+    [
+        [],
+        {"units": []},
+        {"units": None},
+    ],
+)
+def test_B100_facts_refuses_malformed_concept_or_units_exactly(concept: Any) -> None:
+    result, error = _b100_facts(concept)
+    assert result is None
+    assert error == ("DataIntegrityError", "FA-02: SEC concept units are malformed")
+
+
+def test_B100_facts_refuses_thirty_thousand_and_one_rows() -> None:
+    ignored = {"form": "8-K"}
+    result, error = _b100_facts({"units": {"USD": [ignored] * 30000}})
+    assert error == ()
+    assert result == ()
+    result, error = _b100_facts({"units": {"USD": [ignored] * 30001}})
+    assert result is None
+    assert error == ("DataIntegrityError", "FA-02: SEC USD facts are malformed or unbounded")
+
+
+@pytest.mark.parametrize("form", ["10-K", "10-Q", "10-K/A", "10-Q/A"])
+def test_B100_facts_accepts_each_supported_form(form: str) -> None:
+    result, error = _b100_facts(_b100_rows(_b100_row(form=form)))
+    assert error == ()
+    assert result == (
+        fa.Fact("Revenues", date(2026, 4, 1), date(2026, 6, 30), date(2026, 7, 20), Decimal(100)),
+    )
+
+
+def test_B100_facts_includes_filing_on_as_of_date_and_continues_after_future_filing() -> None:
+    future = _b100_row(filed="2026-10-06", start="2026-07-01", end="2026-09-30", val=300)
+    current = _b100_row(filed="2026-10-05", val=200)
+    result, error = _b100_facts(_b100_rows(future, current))
+    assert error == ()
+    assert result == (
+        fa.Fact("Revenues", date(2026, 4, 1), date(2026, 6, 30), date(2026, 10, 5), Decimal(200)),
+    )
+
+
+@pytest.mark.parametrize(
+    "start,end,filed",
+    [
+        ("2026-04-01", "2026-06-30", "2026-06-30"),
+        ("2026-06-30", "2026-06-30", "2026-07-20"),
+    ],
+)
+def test_B100_facts_accepts_equal_period_boundaries(start: str, end: str, filed: str) -> None:
+    result, error = _b100_facts(_b100_rows(_b100_row(start=start, end=end, filed=filed)))
+    assert error == ()
+    assert result == (
+        fa.Fact(
+            "Revenues",
+            date.fromisoformat(start),
+            date.fromisoformat(end),
+            date.fromisoformat(filed),
+            Decimal(100),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "start,end,filed",
+    [
+        ("2026-04-01", "2026-07-21", "2026-07-20"),
+        ("2026-07-01", "2026-06-30", "2026-07-20"),
+    ],
+)
+def test_B100_facts_refuses_each_invalid_period(start: str, end: str, filed: str) -> None:
+    result, error = _b100_facts(_b100_rows(_b100_row(start=start, end=end, filed=filed)))
+    assert result is None
+    assert error == ("DataIntegrityError", "FA-02: SEC fact date/value is unverifiable")
+
+
+@pytest.mark.parametrize("case", ["period", "conflict"])
+def test_B100_facts_preserves_suppressed_internal_reason(case: str) -> None:
+    if case == "period":
+        concept = _b100_rows(_b100_row(end="2026-07-21"))
+        expected = "unverifiable financial period"
+    else:
+        concept = _b100_rows(_b100_row(val=100), _b100_row(val=101))
+        expected = "conflicting facts filed on the same date"
+    errors: list[DataIntegrityError] = []
+    try:
+        fa._facts({"facts": {"us-gaap": {"Revenues": concept}}}, date(2026, 10, 5))
+    except DataIntegrityError as exc:
+        errors.append(exc)
+    assert len(errors) == 1
+    error = errors[0]
+    assert error.args == ("FA-02: SEC fact date/value is unverifiable",)
+    assert error.__cause__ is None
+    assert error.__suppress_context__ is True
+    assert type(error.__context__) is ValueError
+    assert error.__context__.args == (expected,)
