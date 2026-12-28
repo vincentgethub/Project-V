@@ -1993,3 +1993,127 @@ async def test_B95_stream_update_rechecks_bindings_after_preparing_fills(
             "Unbound trade update; use a separate manual account",
             [("parse", h.order), ("bindings",), ("prepare", (("NVDA",),), {}), ("bindings",)],
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B103_stream_run_records_loop_stop_event_running_flag_and_connect_timeout(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    timeouts: list[float | None] = []
+    running_during_consume: list[object] = []
+
+    async def capture() -> None:
+        raise AssertionError("No update was received")
+
+    stream = ManagedTradingStream(
+        built, EgressPolicy(build_allowlist(mode="AUTO_PAPER"), h.state.ledger), capture
+    )
+
+    real_sleep = asyncio.sleep
+
+    async def connect() -> None:
+        # Yield to the event loop so a planted non-yielding retry loop stays cancellable.
+        await real_sleep(0)
+
+    async def consume() -> None:
+        running_during_consume.append(stream._running)
+        stream._should_run = False
+
+    original_timeout = asyncio.timeout
+
+    def timeout(delay: float | None) -> asyncio.Timeout:
+        timeouts.append(delay)
+        return original_timeout(delay)
+
+    monkeypatch.setattr(stream, "_start_ws", connect)
+    monkeypatch.setattr(stream, "_consume", consume)
+    monkeypatch.setattr(asyncio, "timeout", timeout)
+    task = asyncio.create_task(stream._run_forever())
+    done, pending = await asyncio.wait({task}, timeout=5)
+    if pending:
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+    assert task in done
+    assert not task.cancelled()
+    assert task.exception() is None
+    assert stream._loop is asyncio.get_running_loop()
+    assert isinstance(stream._stop_stream_event, asyncio.Event)
+    assert running_during_consume == [True]
+    assert timeouts == [30]
+    assert h.state.current() == SystemState.RUNNING
+    await stream.aclose()
+    assert stream._stop_stream_event.is_set()
+    assert client.posts == []
+    await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B103_stream_exhaustion_records_exact_halt_reason_and_stops_after_three(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.core.database import SystemEvent
+
+    h = harness
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    attempts: list[str] = []
+    timeouts: list[float | None] = []
+
+    async def capture() -> None:
+        raise AssertionError("A refused feed cannot publish fills")
+
+    stream = ManagedTradingStream(
+        built, EgressPolicy(build_allowlist(mode="AUTO_PAPER"), h.state.ledger), capture
+    )
+
+    real_sleep = asyncio.sleep
+
+    async def refused() -> None:
+        attempts.append("connect")
+        # Yield to the event loop so a planted non-yielding retry loop stays cancellable.
+        await real_sleep(0)
+        raise ProviderError("Paper authentication refused")
+
+    async def no_delay(seconds: float) -> None:
+        assert seconds in {1, 2}
+        await real_sleep(0)
+
+    original_timeout = asyncio.timeout
+
+    def timeout(delay: float | None) -> asyncio.Timeout:
+        timeouts.append(delay)
+        return original_timeout(delay)
+
+    monkeypatch.setattr(stream, "_start_ws", refused)
+    monkeypatch.setattr(asyncio, "sleep", no_delay)
+    monkeypatch.setattr(asyncio, "timeout", timeout)
+    task = asyncio.create_task(stream._run_forever())
+    done, pending = await asyncio.wait({task}, timeout=5)
+    if pending:
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+    assert task in done
+    assert not task.cancelled()
+    assert task.exception() is None
+    assert attempts == ["connect", "connect", "connect"]
+    assert timeouts == [30, 30, 30]
+    assert h.state.current() == SystemState.HALTED
+    with Session(h.state.engine) as session:
+        reasons = tuple(
+            session.scalars(
+                select(SystemEvent.reason)
+                .where(SystemEvent.event_type == "ESCALATE")
+                .order_by(SystemEvent.seq)
+            )
+        )
+    assert reasons[-1:] == (
+        "Trade stream exhausted three connection attempts; REST stop monitoring continues",
+    )
+    await stream.aclose()
+    await built.close()
+    h.state.ledger.verify_chain()
