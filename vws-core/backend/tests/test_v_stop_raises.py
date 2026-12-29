@@ -425,3 +425,116 @@ async def test_EX_05_restart_finishes_confirmed_raise_before_protection_check(
         )
         assert len(events) == 1 and StopMoved.recorded(events[0].detail).status == "APPLIED"
     h.state.ledger.verify_chain()
+
+
+async def _b104_cancel_semantics_setup(
+    h: Harness,
+) -> tuple[AlpacaExecutor, Any, ExecutionOrderRecord, ExecutionOrderRecord]:
+    from backend.tests.test_v_stop_raises import entered
+
+    ex, client, b = await entered(h)
+    with Session(h.state.engine) as session:
+        a = session.scalar(
+            select(ExecutionOrderRecord).where(
+                ExecutionOrderRecord.role == "ENTRY", ExecutionOrderRecord.id != b.id
+            )
+        )
+        assert a is not None and a.stop_price is not None and a.limit_price is not None
+    inputs = await ex._fresh_exit_inputs(a)
+    observed = await ex._held_observation(a, inputs)
+    observed = HeldExitObservation.model_validate(
+        {**observed.model_dump(), "close": a.stop_price + D(7)}
+    )
+    plan = stop_raise_plan(
+        ex._held_entry(a),
+        observed,
+        ex.calendar,
+        h.clock.now(),
+        raise_id=uuid4(),
+        qty=a.qty,
+        old_stop=a.stop_price,
+        last_trade=inputs.market.last_price,
+        quote_at=inputs.market.last_price_ts,
+        stale_quote_seconds=h.settings.stale_quote_seconds,
+        trail_atr_mult=D(3),
+        config_hash=h.settings.config_hash,
+        yaml_hash=h.config.config_hash,
+    )
+    assert plan is not None
+    h.state.ledger.append(
+        SecurityEvent, kind="STOP_RAISE_APPROVAL", detail=plan.model_dump(mode="json")
+    )
+    await ex._cancel_sells(a, deadline_seconds=10)
+    await ex._repair_stop(a, a.qty, approval=plan)
+    ex._stop_moved(plan, "APPLIED", plan.new_stop)
+    with Session(h.state.engine) as session:
+        oco = session.scalar(
+            select(ExecutionOrderRecord).where(
+                ExecutionOrderRecord.role == "REPAIR", ExecutionOrderRecord.order_type == "LIMIT"
+            )
+        )
+        oto_stop = session.scalar(
+            select(ExecutionOrderRecord).where(
+                ExecutionOrderRecord.parent_execution_id == b.id,
+                ExecutionOrderRecord.role == "STOP",
+            )
+        )
+        assert oco is not None and oto_stop is not None
+    oco_broker, oto_broker = await ex._read_bound(oco), await ex._read_bound(oto_stop)
+    assert oco_broker is not None and oto_broker is not None
+    assert (await ex._cancel_confirmed(oco, oco_broker)).status == "canceled"
+    assert (await ex._cancel_confirmed(oto_stop, oto_broker)).status == "canceled"
+    await ex._ensure_stop(a, a.qty)
+    await ex._ensure_stop(b, b.qty)
+    return ex, client, b, oco
+
+
+def _b104_cancel_proofs(engine: Any) -> list[dict[str, Any]]:
+    with Session(engine) as session:
+        return [
+            dict(row.detail)
+            for row in session.scalars(
+                select(SecurityEvent)
+                .where(SecurityEvent.kind == "PAPER_CANCEL_SEMANTICS")
+                .order_by(SecurityEvent.seq)
+            )
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B104_cancel_semantics_locks_the_paper_account_and_records_json_proof(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from backend.execution import alpaca_executor as executor_module
+    from backend.execution.modes import account_lock as real_lock
+
+    h = harness
+    ex, client, b, oco = await _b104_cancel_semantics_setup(h)
+    locks: list[tuple[object, object]] = []
+
+    @asynccontextmanager
+    async def recording_lock(account_id: Any, environment: Any) -> Any:
+        locks.append((account_id, environment))
+        async with real_lock(account_id, environment):
+            yield
+
+    monkeypatch.setattr(executor_module, "account_lock", recording_lock)
+    posts = len(client.posts)
+    await ex.record_paper_cancel_semantics(b.id, oco.id)
+    assert locks == [(ex.modes.account_id, "PAPER")]
+    assert len(client.posts) == posts
+    proofs = _b104_cancel_proofs(h.state.engine)
+    assert len(proofs) == 1
+    detail = proofs[0]
+    assert detail.get("oto_entry_id") == str(b.id)
+    assert detail.get("oco_exit_id") == str(oco.id)
+    assert isinstance(detail.get("oto_stop_id"), str)
+    assert isinstance(detail.get("oco_stop_id"), str)
+    assert isinstance(detail.get("observed_at"), str)
+    assert detail.get("account_id") == ex.modes.account_id
+    assert detail.get("environment") == "PAPER"
+    h.state.ledger.verify_chain()
+    await ex.close()
