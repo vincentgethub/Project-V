@@ -293,3 +293,114 @@ def test_B101_resume_refuses_halted_state_with_exact_message(
         "Audited host reset is required before resuming entries",
     )
     assert _b101_events(engine) == before
+
+
+def _b104_system_events(engine: Engine) -> list[tuple[str, str, str]]:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from backend.core.database import SystemEvent
+
+    with Session(engine) as session:
+        rows = session.scalars(select(SystemEvent).order_by(SystemEvent.seq))
+        return [(row.event_type, row.state, row.reason) for row in rows]
+
+
+def _b104_downgrade(modes: ModeStore, action: Any, actor: str = "Owner") -> tuple[Any, ...]:
+    from backend.core.errors import DataIntegrityError
+
+    try:
+        modes.downgrade(action, actor=actor)
+    except (DataIntegrityError, ConfigurationError, ExecutionDisabledError, ValidationError) as exc:
+        return (type(exc).__name__, str(exc))
+    return ()
+
+
+@pytest.mark.parametrize("action", ["PAUSE", "HALT"])
+def test_B104_downgrade_keeps_an_earlier_manual_override(
+    engine: Engine, clock: FrozenClock, action: str
+) -> None:
+    settings = auto_settings()
+    state = SystemStateStore(engine, clock, RecordingNotifier())
+    modes = ModeStore(settings, state, "paper-owner")
+    assert _b104_downgrade(modes, "MANUAL", "owner-one") == ()
+    assert _b104_downgrade(modes, action, "owner-two") == ()
+    events = _b101_events(engine)
+    assert len(events) == 2
+    detail = events[-1][1]
+    assert detail.get("mode") == "MANUAL"
+    assert detail.get("paused") is True
+    assert detail.get("action") == action
+    assert detail.get("actor") == "owner-two"
+    assert detail.get("account_id") == "paper-owner"
+    assert detail.get("environment") == "PAPER"
+    assert detail.get("config_hash") == settings.config_hash
+    restarted = ModeStore(
+        settings, SystemStateStore(engine, clock, RecordingNotifier()), "paper-owner"
+    )
+    assert restarted.effective == "MANUAL" and not restarted.entries_enabled
+
+
+def test_B104_halt_downgrade_records_the_exact_escalation_reason(
+    engine: Engine, clock: FrozenClock
+) -> None:
+    state = SystemStateStore(engine, clock, RecordingNotifier())
+    modes = ModeStore(auto_settings(), state, "paper-owner")
+    assert _b104_downgrade(modes, "HALT") == ()
+    assert state.current() == SystemState.HALTED
+    escalations = [row for row in _b104_system_events(engine) if row[0] == "ESCALATE"]
+    assert escalations == [("ESCALATE", "HALTED", "Automatic entries halted by operator")]
+
+
+@pytest.mark.parametrize("action", ["MANUAL", "PAUSE", "HALT", "DISABLE_LIVE"])
+def test_B104_downgrade_save_failure_halts_with_exact_fault_and_message(
+    engine: Engine, clock: FrozenClock, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    state = SystemStateStore(engine, clock, RecordingNotifier())
+    modes = ModeStore(auto_settings(), state, "paper-owner")
+
+    def refuse(session: Any) -> None:
+        raise OSError("offline mode read refused")
+
+    monkeypatch.setattr(modes, "_latest", refuse)
+    assert _b104_downgrade(modes, action) == (
+        "DataIntegrityError",
+        "Execution downgrade could not be durably saved",
+    )
+    assert state.current() == SystemState.HALTED
+    escalations = [row for row in _b104_system_events(engine) if row[0] == "ESCALATE"]
+    assert escalations == [("ESCALATE", "HALTED", "fault: DatabaseError")]
+    assert _b101_events(engine) == []
+
+
+def test_B104_downgrade_clamps_a_recorded_auto_mode_under_configured_manual(
+    engine: Engine, clock: FrozenClock
+) -> None:
+    from backend.core.database import SecurityEvent
+
+    state = SystemStateStore(engine, clock, RecordingNotifier())
+    manual = Settings(_env_file=None, broker_account_type="CASH")
+    assert manual.execution_mode == "MANUAL"
+    modes = ModeStore(manual, state, "paper-owner")
+    with transaction(engine) as session:
+        state.ledger.append_in_session(
+            session,
+            SecurityEvent,
+            kind="EXECUTION_MODE_OVERRIDE",
+            detail={
+                "account_id": "paper-owner",
+                "environment": "PAPER",
+                "mode": "AUTO_PAPER",
+                "paused": False,
+                "action": "RESUME",
+                "actor": "Owner",
+                "config_hash": manual.config_hash,
+            },
+        )
+    assert _b104_downgrade(modes, "PAUSE") == ()
+    events = _b101_events(engine)
+    assert len(events) == 2
+    detail = events[-1][1]
+    assert detail.get("mode") == "MANUAL"
+    assert detail.get("action") == "PAUSE" and detail.get("paused") is True
+    assert detail.get("config_hash") == manual.config_hash
