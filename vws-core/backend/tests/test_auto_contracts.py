@@ -2117,3 +2117,94 @@ async def test_B103_stream_exhaustion_records_exact_halt_reason_and_stops_after_
     await stream.aclose()
     await built.close()
     h.state.ledger.verify_chain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B104_stream_constructor_binds_timeouts_and_update_handler(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alpaca.trading.stream import TradingStream
+
+    h = harness
+    built = executor(h, FakeTradingClient(h))
+    recorded: list[Any] = []
+    original = TradingStream.__init__
+
+    def record(self: Any, **kwargs: Any) -> None:
+        recorded.append(kwargs)
+        original(self, **kwargs)
+
+    monkeypatch.setattr(TradingStream, "__init__", record)
+
+    async def capture() -> None:
+        return None
+
+    stream = None
+    try:
+        stream = ManagedTradingStream(
+            built, EgressPolicy(build_allowlist(mode="AUTO_PAPER"), h.state.ledger), capture
+        )
+        assert len(recorded) == 1
+        params = recorded[0].get("websocket_params", {})
+        assert params.get("open_timeout") == 10
+        assert params.get("close_timeout") == 5
+        assert stream._websocket_params.get("open_timeout") == 10
+        assert stream._websocket_params.get("close_timeout") == 5
+        assert stream._trade_updates_handler == stream._update
+        assert stream._trade_updates_handler is not None
+    finally:
+        if stream is not None:
+            await stream.aclose()
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B104_stream_constructor_binds_live_endpoint_to_live_host(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alpaca.trading.stream import TradingStream
+
+    from backend.tests.test_execution_controls import live_settings
+
+    h = harness
+    built = executor(h, FakeTradingClient(h))
+    live = live_settings()
+    built.settings = live
+    built.store.delete("ALPACA_PAPER_KEY_ID")
+    built.store.delete("ALPACA_PAPER_SECRET")
+    built.store.set("ALPACA_LIVE_KEY_ID", live.broker_api_key)
+    built.store.set("ALPACA_LIVE_SECRET", live.broker_secret_key)
+    recorded: list[Any] = []
+    original = TradingStream.__init__
+
+    def record(self: Any, **kwargs: Any) -> None:
+        recorded.append(kwargs)
+        original(self, **kwargs)
+
+    monkeypatch.setattr(TradingStream, "__init__", record)
+
+    async def capture() -> None:
+        return None
+
+    stream = None
+    try:
+        refusal: ConfigurationError | None = None
+        try:
+            stream = ManagedTradingStream(
+                built, EgressPolicy(build_allowlist(mode="AUTO_LIVE"), h.state.ledger), capture
+            )
+        except ConfigurationError as error:
+            refusal = error
+        assert refusal is None
+        assert stream is not None
+        assert len(recorded) == 1
+        assert recorded[0].get("paper") is False
+        assert str(getattr(stream._endpoint, "value", stream._endpoint)) == (
+            "wss://api.alpaca.markets/stream"
+        )
+    finally:
+        if stream is not None:
+            await stream.aclose()
+        await built.close()
