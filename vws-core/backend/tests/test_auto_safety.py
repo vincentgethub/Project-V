@@ -6238,3 +6238,44 @@ async def test_B104_cancel_semantics_locks_the_paper_account_and_records_json_pr
     assert detail.get("environment") == "PAPER"
     h.state.ledger.verify_chain()
     await ex.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B105_cancel_semantics_proof_keeps_the_json_utc_timestamp(
+    harness: Harness,
+) -> None:
+    h = harness
+    ex, client, b, oco = await _b104_cancel_semantics_setup(h)
+    try:
+        await ex.record_paper_cancel_semantics(b.id, oco.id)
+        proofs = _b104_cancel_proofs(h.state.engine)
+        assert len(proofs) == 1
+        observed_at = proofs[0].get("observed_at")
+        assert isinstance(observed_at, str)
+        assert observed_at.endswith("Z") and "+00:00" not in observed_at
+        h.state.ledger.verify_chain()
+    finally:
+        await ex.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B105_cancel_semantics_rejects_a_missing_oco_root(
+    harness: Harness,
+) -> None:
+    from backend.core.errors import DataIntegrityError
+
+    h = harness
+    ex, client, b, oco = await _b104_cancel_semantics_setup(h)
+    try:
+        posts = len(client.posts)
+        with pytest.raises(DataIntegrityError) as caught:
+            await ex.record_paper_cancel_semantics(b.id, uuid4())
+        assert type(caught.value) is DataIntegrityError
+        assert str(caught.value) == "EX-06: bound canonical paper roots required"
+        assert len(client.posts) == posts
+        assert _b104_cancel_proofs(h.state.engine) == []
+        h.state.ledger.verify_chain()
+    finally:
+        await ex.close()
