@@ -6695,3 +6695,93 @@ async def test_B106_cancel_semantics_rejects_an_unmatched_stop_leg(
         await _b106_assert_rejected(h, ex, client, b, oco, _B106_LEGS)
     finally:
         await ex.close()
+
+
+async def _b106_panic_fault(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> tuple[Any, Exception | None, _B105HaltNotices]:
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    await built.enter(alert.proposal_id)
+    harness.state.escalate(SystemState.HALTED, "offline B106 panic fault")
+    halt_notices = _B105HaltNotices()
+    harness.state.notifier.delegate = halt_notices
+    if fault == "cancel_sells":
+
+        async def failing_cancel_sells(entry: Any, *args: Any, **kwargs: Any) -> None:
+            raise ReconciliationError("offline B106 protective sell cancellation fault")
+
+        monkeypatch.setattr(built, "_cancel_sells", failing_cancel_sells)
+    else:
+        if fault == "cancel_and_inventory":
+
+            def pending(identity: Any) -> None:
+                for root in client.orders.values():
+                    if root.get("side") == "buy":
+                        root["status"] = "pending_cancel"
+
+            monkeypatch.setattr(client, "_cancel_paper", pending)
+        monkeypatch.setattr(client, "get_all_positions", lambda: {})
+    error = await _b106_capture(built.cancel_unfilled_entries())
+    return built, error, halt_notices
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [{**AUTO, "panic_cancel_timeout_seconds": 1}], indirect=True)
+@pytest.mark.parametrize(
+    ("fault", "failed_key"),
+    [("cancel_sells", "entry"), ("inventory", "account")],
+)
+async def test_B106_panic_protection_and_inventory_faults_halt_with_the_exact_fault(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, fault: str, failed_key: str
+) -> None:
+    built, error, halt_notices = await _b106_panic_fault(harness, monkeypatch, fault)
+    try:
+        entries = tuple(row for row in built._instructions() if row.role == "ENTRY")
+        expected = (
+            [str(row.id) for row in entries]
+            if failed_key == "entry"
+            else ["account-reconciliation"]
+        )
+        assert type(error) is ReconciliationError, f"raised {type(error).__name__}: {error}"
+        assert str(error) == "Panic cancellation incomplete; unresolved orders: " + ", ".join(
+            expected
+        )
+        summaries = _b105_panic_events(harness.state.engine, "PANIC_CANCEL_RESULT")
+        assert len(summaries) == 1
+        assert summaries[0].get("failed_orders") == expected
+        faults = [reason for _, reason in halt_notices.calls if reason.startswith("fault: ")]
+        assert faults == ["fault: ReconciliationError"]
+        assert harness.state.current() == SystemState.HALTED
+        harness.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [{**AUTO, "panic_cancel_timeout_seconds": 1}], indirect=True)
+async def test_B106_panic_joins_two_unresolved_orders_with_a_comma(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, error, halt_notices = await _b106_panic_fault(
+        harness, monkeypatch, "cancel_and_inventory"
+    )
+    try:
+        entries = tuple(row for row in built._instructions() if row.role == "ENTRY")
+        order_ids = list(dict.fromkeys(str(row.order_id) for row in entries))
+        assert len(order_ids) == 1
+        expected = [*order_ids, "account-reconciliation"]
+        summaries = _b105_panic_events(harness.state.engine, "PANIC_CANCEL_RESULT")
+        assert len(summaries) == 1
+        assert summaries[0].get("failed_orders") == expected
+        assert type(error) is ReconciliationError, f"raised {type(error).__name__}: {error}"
+        assert str(error) == (
+            "Panic cancellation incomplete; unresolved orders: "
+            + order_ids[0]
+            + ", account-reconciliation"
+        )
+        assert harness.state.current() == SystemState.HALTED
+        harness.state.ledger.verify_chain()
+    finally:
+        await built.close()
