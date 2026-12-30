@@ -465,3 +465,44 @@ def test_PF_market_memo_detaches_inputs_and_keeps_portfolio_and_factors_fresh(
     )
     assert memo.assess("NVDA", D(9), 40, changed, auto=False).factors.qty == 30
     assert len(calls) == 2
+
+
+def test_B106_assess_size_forwards_ramp_and_event_reductions(
+    registry: InstrumentRegistry, clock: FrozenClock
+) -> None:
+    policy = load_yaml_config(PROJECT / "config/config.yaml", allowed_symbols=registry.symbols)
+    rows = tuple((date(2025, 1, 1) + timedelta(days=i), D(100) + D(i) / 100) for i in range(260))
+    mapping = {name: rows for name in (*policy.watchlist, "SPY")}
+    account = _snapshot(clock, positions={})
+    baseline = assess_size(
+        "NVDA", D(9), 40, account, mapping, mapping, registry, policy, rows[-1][0], auto=False
+    )
+    ramped = assess_size(
+        "NVDA",
+        D(9),
+        40,
+        account,
+        mapping,
+        mapping,
+        registry,
+        policy,
+        rows[-1][0],
+        auto=False,
+        ramp=D(".5"),
+    )
+    evented = assess_size(
+        "NVDA",
+        D(9),
+        40,
+        account,
+        mapping,
+        mapping,
+        registry,
+        policy,
+        rows[-1][0],
+        auto=False,
+        events=D(".5"),
+    )
+    assert baseline.factors.qty == 40
+    assert ramped.factors.qty == 20
+    assert evented.factors.qty == 20
