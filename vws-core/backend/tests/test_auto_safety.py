@@ -6469,3 +6469,75 @@ async def test_B105_panic_records_the_filled_entry_identity(harness: Harness) ->
         h.state.ledger.verify_chain()
     finally:
         await built.close()
+
+
+class _B105HaltNotices:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def notify(self, state: str, reason: str) -> None:
+        self.calls.append((state, reason))
+
+
+async def _b105_unresolved_panic(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, Any, list[tuple[str, bool]], _B105HaltNotices, Exception | None]:
+    alert = await deliver(harness)
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    notices: list[tuple[str, bool]] = []
+
+    async def notice(text: str, urgent: bool) -> None:
+        notices.append((text, urgent))
+
+    built.notify = notice
+    halt_notices = _B105HaltNotices()
+    await built.enter(alert.proposal_id)
+    harness.state.escalate(SystemState.HALTED, "offline B105 unresolved panic")
+    harness.state.notifier.delegate = halt_notices
+
+    def pending(identity: Any) -> None:
+        for root in client.orders.values():
+            if root["side"] == "buy":
+                root["status"] = "pending_cancel"
+
+    monkeypatch.setattr(client, "_cancel_paper", pending)
+    error: Exception | None = None
+    try:
+        await built.cancel_unfilled_entries()
+    except Exception as caught:
+        error = caught
+    return built, client, notices, halt_notices, error
+
+
+async def _b105_check_unresolved(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    built, client, notices, halt_notices, error = await _b105_unresolved_panic(harness, monkeypatch)
+    try:
+        entries = tuple(row for row in built._instructions() if row.role == "ENTRY")
+        order_ids = list(dict.fromkeys(str(row.order_id) for row in entries))
+        assert len(order_ids) == 1
+        assert type(error) is ReconciliationError, f"raised {type(error).__name__}: {error}"
+        assert str(error) == "Panic cancellation incomplete; unresolved orders: " + ", ".join(
+            order_ids
+        )
+        failed = [n for n in notices if "Panic failed: " in n[0]]
+        assert len(failed) == len(order_ids)
+        assert all(urgent is True for _, urgent in failed)
+        assert all(text.startswith("PAPER · Panic failed: ") for text, _ in failed)
+        halt_faults = [reason for _, reason in halt_notices.calls if reason.startswith("fault: ")]
+        assert halt_faults and set(halt_faults) == {"fault: ReconciliationError"}
+        summaries = _b105_panic_events(harness.state.engine, "PANIC_CANCEL_RESULT")
+        assert len(summaries) == 1
+        assert summaries[0].get("failed_orders") == order_ids
+        assert harness.state.current() == SystemState.HALTED
+        harness.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [{**AUTO, "panic_cancel_timeout_seconds": 1}], indirect=True)
+async def test_B105_panic_failure_reports_the_exact_fault_and_urgent_notice(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _b105_check_unresolved(harness, monkeypatch)
