@@ -423,3 +423,20 @@ def test_B106_compliance_finding_sink_contract_raises_the_exact_message() -> Non
         error = caught
     assert type(error) is DataIntegrityError, f"raised {type(error).__name__}: {error}"
     assert str(error) == "R-02: compliance audit sink has no implementation"
+
+
+def test_B106_logging_compliance_sink_logs_the_exact_record_on_its_own_logger(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        LoggingComplianceFindingSink().record("CMP-06", PROPOSAL_ID, Severity.WARN)
+    records = [r for r in caplog.records if r.getMessage().startswith("compliance_finding")]
+    assert len(records) == 1
+    record = records[0]
+    assert record.name == "backend.risk.compliance_boundary"
+    assert record.levelno == logging.WARNING
+    assert record.msg == "compliance_finding rule_id=%s proposal_id=%s severity=%s"
+    assert record.args == ("CMP-06", PROPOSAL_ID, Severity.WARN)
+    assert record.getMessage() == (
+        f"compliance_finding rule_id=CMP-06 proposal_id={PROPOSAL_ID} severity={Severity.WARN.value}"
+    )
