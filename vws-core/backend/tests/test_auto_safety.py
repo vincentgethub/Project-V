@@ -6283,3 +6283,189 @@ async def test_B105_cancel_semantics_rejects_a_missing_oco_root(
         h.state.ledger.verify_chain()
     finally:
         await ex.close()
+
+
+def _b105_panic_events(engine: Any, kind: str) -> list[Any]:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from backend.core.database import SecurityEvent
+
+    with Session(engine) as session:
+        return [
+            dict(row.detail)
+            for row in session.scalars(
+                select(SecurityEvent).where(SecurityEvent.kind == kind).order_by(SecurityEvent.seq)
+            )
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B105_panic_requires_halt_first_with_the_exact_message(harness: Harness) -> None:
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        before = h.state.current()
+        with pytest.raises(ExecutionDisabledError) as refused:
+            await built.cancel_unfilled_entries()
+        assert type(refused.value) is ExecutionDisabledError
+        assert str(refused.value) == "Panic cancellation requires a durable HALT first"
+        assert h.state.current() == before
+        assert _b105_panic_events(h.state.engine, "PANIC_CANCEL_RESULT") == []
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B105_panic_locks_the_account_and_records_exact_cancel_evidence(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from backend.core.database import OrderEvent
+    from backend.execution import alpaca_executor as executor_module
+    from backend.execution.modes import account_lock as real_lock
+
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    notices: list[tuple[str, bool]] = []
+
+    async def notice(text: str, urgent: bool) -> None:
+        notices.append((text, urgent))
+
+    built.notify = notice
+    locks: list[tuple[object, object]] = []
+
+    def recording_lock(account_id: Any, environment: Any) -> Any:
+        locks.append((account_id, environment))
+        return real_lock(account_id, environment)
+
+    try:
+        await built.enter(alert.proposal_id)
+        entry = next(row for row in built._instructions() if row.role == "ENTRY")
+        h.state.escalate(SystemState.HALTED, "offline B105 panic evidence")
+        monkeypatch.setattr(executor_module, "account_lock", recording_lock)
+        await built.cancel_unfilled_entries()
+        assert locks == [(built.modes.account_id, built.environment)]
+        summaries = _b105_panic_events(h.state.engine, "PANIC_CANCEL_RESULT")
+        assert len(summaries) == 1
+        assert summaries[0].get("canceled_orders") == [str(entry.order_id)]
+        assert summaries[0].get("filled_orders") == []
+        assert summaries[0].get("failed_orders") == []
+        with Session(h.state.engine) as session:
+            reasons = [
+                row.reason
+                for row in session.scalars(
+                    select(OrderEvent)
+                    .where(OrderEvent.order_id == entry.order_id, OrderEvent.state == "CANCELED")
+                    .order_by(OrderEvent.seq)
+                )
+            ]
+        assert reasons == ["local panic canceled verified unfilled remainder"]
+        assert notices[-1] == (
+            "PAPER · Panic: canceled 1 orders; filled-and-protected 0 legs; failed 0. HALTED.",
+            True,
+        )
+        assert not any("both legs broker-rejected" in text for text, _ in notices)
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("pending", [False, True])
+async def test_B105_panic_reports_both_broker_rejected_legs_without_urgency(
+    harness: Harness, pending: bool
+) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from backend.core.database import OrderEvent
+    from backend.tests.test_v_execution import variant
+
+    variant(harness, "SPLIT_1R")
+    rejected_at = harness.clock.now().isoformat()
+
+    class RejectBothPaperBroker(FakeTradingClient):
+        def reject(self) -> None:
+            for suffix, root in zip(("A", "B"), self.orders.values(), strict=True):
+                root["status"] = "rejected"
+                root["reject_reason"] = "Paper broker rejected " + suffix
+                root["failed_at"] = rejected_at
+                for child in root["legs"]:
+                    child["status"] = "canceled"
+
+        def cancel_order_by_id(self, order_id: Any) -> None:
+            self.reject()
+
+    alert = await deliver(harness)
+    client = RejectBothPaperBroker(harness)
+    built = executor(harness, client)
+    notices: list[tuple[str, bool]] = []
+
+    async def notice(text: str, urgent: bool) -> None:
+        notices.append((text, urgent))
+
+    built.notify = notice
+    try:
+        await built.enter(alert.proposal_id)
+        if not pending:
+            client.reject()
+        harness.state.escalate(SystemState.HALTED, "offline B105 both legs rejected")
+        await built.cancel_unfilled_entries()
+        entries = tuple(row for row in built._instructions() if row.role == "ENTRY")
+        with Session(harness.state.engine) as session:
+            latest = session.scalar(
+                select(OrderEvent)
+                .where(OrderEvent.order_id == entries[0].order_id)
+                .order_by(OrderEvent.seq.desc())
+                .limit(1)
+            )
+            assert latest is not None
+            assert latest.state == ("CANCELED" if pending else "REJECTED")
+            assert latest.reason.endswith("; both legs broker-rejected")
+        rejected_notices = [n for n in notices if "both legs broker-rejected" in n[0]]
+        if pending:
+            assert rejected_notices == [
+                (f"PAPER · {entries[0].symbol} canceled; both legs broker-rejected.", False)
+            ]
+        else:
+            assert rejected_notices == []
+        summaries = _b105_panic_events(harness.state.engine, "PANIC_CANCEL_RESULT")
+        assert len(summaries) == 1
+        assert summaries[0].get("failed_orders") == []
+        harness.state.ledger.verify_chain()
+    finally:
+        await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B105_panic_records_the_filled_entry_identity(harness: Harness) -> None:
+    h = harness
+    alert = await deliver(h)
+    client = FakeTradingClient(h)
+    built = executor(h, client)
+    try:
+        await built.enter(alert.proposal_id)
+        await fill_entry(h, client, built, partial=True)
+        entry = next(row for row in built._instructions() if row.role == "ENTRY")
+        h.state.escalate(SystemState.HALTED, "offline B105 partial fill panic")
+        await built.cancel_unfilled_entries()
+        summaries = _b105_panic_events(h.state.engine, "PANIC_CANCEL_RESULT")
+        assert len(summaries) == 1
+        assert summaries[0].get("filled_orders") == [str(entry.id)]
+        assert summaries[0].get("failed_orders") == []
+        h.state.ledger.verify_chain()
+    finally:
+        await built.close()
