@@ -2208,3 +2208,23 @@ async def test_B104_stream_constructor_binds_live_endpoint_to_live_host(
         if stream is not None:
             await stream.aclose()
         await built.close()
+
+
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+def test_B106_make_execution_client_binds_policy_and_before_request(harness: Harness) -> None:
+    import backend.execution.alpaca_executor as implementation
+
+    policy = EgressPolicy(build_allowlist(mode="AUTO_PAPER"), harness.state.ledger)
+
+    def before_request() -> None:
+        return None
+
+    client = implementation.make_execution_client(
+        harness.settings, policy, before_request=before_request
+    )
+    try:
+        session = client._session
+        assert vars(session)["_policy"] is policy
+        assert vars(session)["_before_request"] is before_request
+    finally:
+        client._session.close()
