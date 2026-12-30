@@ -461,3 +461,38 @@ def test_R_02_CRO_10_breach_requires_a_real_threshold_crossing(engine: Engine) -
     )
     with pytest.raises(DataIntegrityError):
         reader.daily_loss_blocked(NOW)
+
+
+def _b106_capture_error(call: Any) -> Exception | None:
+    error: Exception | None = None
+    try:
+        call()
+    except Exception as caught:
+        error = caught
+    return error
+
+
+def test_B106_marks_callback_reports_the_exact_read_failure_message(engine: Engine) -> None:
+    reader = marks(engine, MovingClock())
+    bad_equity: Any = 10000.0
+    error = _b106_capture_error(lambda: reader(bad_equity, NOW))
+    assert type(error) is DataIntegrityError, f"raised {type(error).__name__}: {error}"
+    assert str(error) == "CRO-09/CRO-10: persisted financial marks read failed"
+    assert error.__suppress_context__
+
+
+def test_B106_marks_callback_uses_the_latest_persisted_row(engine: Engine) -> None:
+    clock = MovingClock()
+    reader = marks(engine, clock)
+    reader.observe(snapshot(NOW))
+    clock.instant += timedelta(minutes=1)
+    reader.observe(snapshot(clock.now(), "11000"))
+    clock.instant = NOW + timedelta(days=3, minutes=2)
+    reader.observe(snapshot(clock.now(), "9000"))
+    with transaction(engine) as session:
+        rows = session.scalars(select(PortfolioState).order_by(PortfolioState.seq)).all()
+        assert len(rows) == 3
+        assert rows[1].day_start_equity == Decimal("10000")
+        assert rows[-1].day_start_equity == Decimal("9000")
+    assert reader(Decimal("9500"), clock.now()) == (Decimal("11000"), Decimal("9000"))
+    reader.ledger.verify_chain()
