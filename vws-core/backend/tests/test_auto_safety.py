@@ -6270,10 +6270,14 @@ async def test_B105_cancel_semantics_rejects_a_missing_oco_root(
     ex, client, b, oco = await _b104_cancel_semantics_setup(h)
     try:
         posts = len(client.posts)
-        with pytest.raises(DataIntegrityError) as caught:
+        # Capture any exception so a mutant that raises something else fails by assertion.
+        error: Exception | None = None
+        try:
             await ex.record_paper_cancel_semantics(b.id, uuid4())
-        assert type(caught.value) is DataIntegrityError
-        assert str(caught.value) == "EX-06: bound canonical paper roots required"
+        except Exception as caught:
+            error = caught
+        assert type(error) is DataIntegrityError, f"raised {type(error).__name__}: {error}"
+        assert str(error) == "EX-06: bound canonical paper roots required"
         assert len(client.posts) == posts
         assert _b104_cancel_proofs(h.state.engine) == []
         h.state.ledger.verify_chain()
