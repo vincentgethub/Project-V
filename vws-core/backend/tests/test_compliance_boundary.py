@@ -411,3 +411,15 @@ def test_R_02_unhashed_maximal_failure_can_only_halt(
     assessment = gate.evaluate(proposal(), snapshot(), (), (), ACCOUNTS, flags=FLAGS)
     assert all(not row.passed for row in assessment.results)
     assert gate.state.current() == SystemState.HALTED
+
+
+def test_B106_compliance_finding_sink_contract_raises_the_exact_message() -> None:
+    error: Exception | None = None
+    try:
+        ComplianceFindingSink.record(
+            cast(ComplianceFindingSink, object()), "CMP-06", PROPOSAL_ID, Severity.BLOCK
+        )
+    except Exception as caught:
+        error = caught
+    assert type(error) is DataIntegrityError, f"raised {type(error).__name__}: {error}"
+    assert str(error) == "R-02: compliance audit sink has no implementation"
