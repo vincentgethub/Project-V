@@ -6541,3 +6541,157 @@ async def test_B105_panic_failure_reports_the_exact_fault_and_urgent_notice(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _b105_check_unresolved(harness, monkeypatch)
+
+
+def _b106_seed_execution_row(engine: Any, assignments: str, params: dict[str, Any]) -> None:
+    """Seed one corrupted execution_orders row directly, as a stale or damaged ledger could hold."""
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+
+    with Session(engine) as session:
+        triggers = session.execute(
+            text(
+                "SELECT name, sql FROM sqlite_master "
+                "WHERE type = 'trigger' AND tbl_name = 'execution_orders'"
+            )
+        ).all()
+        for name, _ in triggers:
+            session.execute(text(f'DROP TRIGGER "{name}"'))
+        session.execute(
+            text(f"UPDATE execution_orders SET {assignments} WHERE id = :row_id"), params
+        )
+        for _, sql in triggers:
+            session.execute(text(sql))
+        session.commit()
+
+
+def _b106_latest_stop(engine: Any, parent_id: Any) -> Any:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from backend.core.database import ExecutionOrderRecord
+
+    with Session(engine) as session:
+        rows = list(
+            session.scalars(
+                select(ExecutionOrderRecord)
+                .where(
+                    ExecutionOrderRecord.role == "STOP",
+                    ExecutionOrderRecord.parent_execution_id == parent_id,
+                )
+                .order_by(ExecutionOrderRecord.seq)
+            )
+        )
+    assert rows
+    return rows[-1]
+
+
+async def _b106_capture(pending: Any) -> Exception | None:
+    error: Exception | None = None
+    try:
+        await pending
+    except Exception as caught:
+        error = caught
+    return error
+
+
+async def _b106_assert_rejected(
+    h: Harness, ex: Any, client: Any, b: Any, oco: Any, message: str
+) -> None:
+    from backend.core.errors import DataIntegrityError
+
+    posts = len(client.posts)
+    error = await _b106_capture(ex.record_paper_cancel_semantics(b.id, oco.id))
+    assert type(error) is DataIntegrityError, f"raised {type(error).__name__}: {error}"
+    assert str(error) == message
+    assert len(client.posts) == posts
+    assert _b104_cancel_proofs(h.state.engine) == []
+
+
+_B106_ROOTS = "EX-06: bound canonical paper roots required"
+_B106_LEGS = "EX-06: two recorded generated stop legs required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    "assignments",
+    ["config_hash = '" + "f" * 64 + "'", "environment = 'LIVE'"],
+)
+async def test_B106_cancel_semantics_rejects_a_stale_or_non_paper_root(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, assignments: str
+) -> None:
+    h = harness
+    ex, client, b, oco = await _b104_cancel_semantics_setup(h)
+    try:
+        _b106_seed_execution_row(h.state.engine, assignments, {"row_id": b.id.hex})
+        # The seeded corruption is what EX-06 must catch; chain verification would halt first.
+        monkeypatch.setattr(h.state.ledger, "verify_chain", lambda: None)
+        await _b106_assert_rejected(h, ex, client, b, oco, _B106_ROOTS)
+    finally:
+        await ex.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B106_cancel_semantics_rejects_a_non_stop_row_with_the_stop_leg_id(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    ex, client, b, oco = await _b104_cancel_semantics_setup(h)
+    try:
+        stop = _b106_latest_stop(h.state.engine, b.id)
+        _b106_seed_execution_row(h.state.engine, "role = 'REPAIR'", {"row_id": stop.id.hex})
+        monkeypatch.setattr(h.state.ledger, "verify_chain", lambda: None)
+        await _b106_assert_rejected(h, ex, client, b, oco, _B106_LEGS)
+    finally:
+        await ex.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B106_cancel_semantics_rejects_a_stop_row_under_a_different_parent(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    ex, client, b, oco = await _b104_cancel_semantics_setup(h)
+    try:
+        stop = _b106_latest_stop(h.state.engine, b.id)
+        _b106_seed_execution_row(
+            h.state.engine,
+            "parent_execution_id = :parent",
+            {"row_id": stop.id.hex, "parent": oco.id.hex},
+        )
+        monkeypatch.setattr(h.state.ledger, "verify_chain", lambda: None)
+        monkeypatch.setattr(ex, "_register_children", lambda parent, broker: None)
+        await _b106_assert_rejected(h, ex, client, b, oco, _B106_LEGS)
+    finally:
+        await ex.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B106_cancel_semantics_rejects_an_unmatched_stop_leg(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from copy import deepcopy
+
+    h = harness
+    ex, client, b, oco = await _b104_cancel_semantics_setup(h)
+    try:
+        monkeypatch.setattr(ex, "_register_children", lambda parent, broker: None)
+        original = client.get_order_by_id
+
+        def unmatched_stop_leg(identity: Any, filter: Any = None) -> Any:
+            raw = original(identity, filter)
+            if filter is not None and getattr(filter, "nested", None):
+                raw = deepcopy(raw)
+                for leg in raw.get("legs") or []:
+                    if leg.get("type") == "stop":
+                        leg["client_order_id"] = leg.get("client_order_id", "") + "-unmatched"
+            return raw
+
+        monkeypatch.setattr(client, "get_order_by_id", unmatched_stop_leg)
+        await _b106_assert_rejected(h, ex, client, b, oco, _B106_LEGS)
+    finally:
+        await ex.close()
