@@ -496,3 +496,14 @@ def test_B106_marks_callback_uses_the_latest_persisted_row(engine: Engine) -> No
         assert rows[-1].day_start_equity == Decimal("9000")
     assert reader(Decimal("9500"), clock.now()) == (Decimal("11000"), Decimal("9000"))
     reader.ledger.verify_chain()
+
+
+def test_B107_marks_callback_keeps_the_inner_decimal_error_as_context(engine: Engine) -> None:
+    reader = marks(engine, MovingClock())
+    bad_equity: Any = 10000.0
+    error = _b106_capture_error(lambda: reader(bad_equity, NOW))
+    assert type(error) is DataIntegrityError, f"raised {type(error).__name__}: {error}"
+    assert error is not None
+    context = error.__context__
+    assert type(context) is DataIntegrityError, f"context {type(context).__name__}: {context}"
+    assert str(context) == "CRO-09: observed equity must be exact Decimal"
