@@ -972,3 +972,19 @@ def test_B100_facts_preserves_suppressed_internal_reason(case: str) -> None:
     assert error.__suppress_context__ is True
     assert type(error.__context__) is ValueError
     assert error.__context__.args == (expected,)
+
+
+def test_B107_capital_is_unavailable_when_the_cash_balance_is_missing() -> None:
+    end = date(2026, 6, 30)
+    filed = date(2026, 7, 20)
+    facts: dict[str, tuple[fa.Fact, ...]] = {tag: () for names in fa.TAGS.values() for tag in names}
+    facts["StockholdersEquity"] = (fa.Fact("StockholdersEquity", None, end, filed, Decimal(100)),)
+    facts["LongTermDebt"] = (fa.Fact("LongTermDebt", None, end, filed, Decimal(40)),)
+    result: tuple[Decimal | None, tuple[str, ...]] | None = None
+    error: Exception | None = None
+    try:
+        result = fa._capital(facts, end)
+    except Exception as caught:
+        error = caught
+    assert error is None, f"raised {type(error).__name__}: {error}"
+    assert result == (None, ("StockholdersEquity", "LongTermDebt"))
