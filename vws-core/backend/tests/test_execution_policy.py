@@ -404,3 +404,13 @@ def test_B104_downgrade_clamps_a_recorded_auto_mode_under_configured_manual(
     assert detail.get("mode") == "MANUAL"
     assert detail.get("action") == "PAUSE" and detail.get("paused") is True
     assert detail.get("config_hash") == manual.config_hash
+
+
+def test_B107_require_live_limits_reports_the_exact_missing_ceiling_message() -> None:
+    error: Exception | None = None
+    try:
+        require_live_limits(auto_settings())
+    except Exception as caught:
+        error = caught
+    assert type(error) is ConfigurationError, f"raised {type(error).__name__}: {error}"
+    assert str(error) == "AUTO_LIVE requires all six explicit LIVE_* ceilings"
