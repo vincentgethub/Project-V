@@ -2228,3 +2228,118 @@ def test_B106_make_execution_client_binds_policy_and_before_request(harness: Har
         assert vars(session)["_before_request"] is before_request
     finally:
         client._session.close()
+
+
+class _B107EndpointBox:
+    """AX-15: a non-string endpoint carrier whose .value is the exact paper endpoint."""
+
+    value = "https://paper-api.alpaca.markets"
+
+
+def _b107_capture_error(call: Any) -> Exception | None:
+    error: Exception | None = None
+    try:
+        call()
+    except Exception as caught:
+        error = caught
+    return error
+
+
+def _b107_paper_client() -> Any:
+    from types import SimpleNamespace
+
+    from alpaca.trading.client import TradingClient
+
+    session = TradingClient(
+        api_key="TEST_ONLY_PAPER_ID", secret_key="TEST_ONLY_PAPER_SECRET", paper=True, raw_data=True
+    )._session
+    return SimpleNamespace(
+        _base_url="https://paper-api.alpaca.markets",
+        _session=session,
+        _retry=10,
+        _use_raw_data=False,
+    )
+
+
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize("missing", ["_base_url", "_session"])
+def test_B107_configure_execution_client_rejects_a_missing_transport_attribute(
+    harness: Harness, missing: str
+) -> None:
+    from backend.execution.alpaca_executor import configure_execution_client
+
+    client = _b107_paper_client()
+    old_session = client._session
+    delattr(client, missing)
+    policy = EgressPolicy(build_allowlist(mode="AUTO_PAPER"), harness.state.ledger)
+    try:
+        error = _b107_capture_error(
+            lambda: configure_execution_client(
+                cast(Any, client), harness.settings, policy, before_request=lambda: None
+            )
+        )
+        assert type(error) is ConfigurationError, f"raised {type(error).__name__}: {error}"
+        assert str(error) == "Pinned Alpaca SDK transport contract changed"
+        if missing == "_session":
+            assert "_session" not in vars(client)
+        else:
+            assert vars(client).get("_session") is old_session
+    finally:
+        old_session.close()
+        bound = vars(client).get("_session")
+        if bound is not None and bound is not old_session:
+            bound.close()
+
+
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+def test_B107_configure_execution_client_unwraps_a_non_string_endpoint_carrier(
+    harness: Harness,
+) -> None:
+    from backend.execution.alpaca_executor import configure_execution_client
+
+    client = _b107_paper_client()
+    old_session = client._session
+    client._base_url = _B107EndpointBox()
+    policy = EgressPolicy(build_allowlist(mode="AUTO_PAPER"), harness.state.ledger)
+    error = _b107_capture_error(
+        lambda: configure_execution_client(
+            cast(Any, client), harness.settings, policy, before_request=lambda: None
+        )
+    )
+    try:
+        assert error is None, f"raised {type(error).__name__}: {error}"
+        assert client._session is not old_session
+        assert client._retry == 0 and client._use_raw_data is True
+    finally:
+        old_session.close()
+        bound = vars(client).get("_session")
+        if bound is not None and bound is not old_session:
+            bound.close()
+
+
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+def test_B107_configure_execution_client_binds_policy_and_before_request(
+    harness: Harness,
+) -> None:
+    from backend.execution.alpaca_executor import configure_execution_client
+
+    client = _b107_paper_client()
+    old_session = client._session
+    policy = EgressPolicy(build_allowlist(mode="AUTO_PAPER"), harness.state.ledger)
+
+    def before_request() -> None:
+        return None
+
+    try:
+        configure_execution_client(
+            cast(Any, client), harness.settings, policy, before_request=before_request
+        )
+        session = client._session
+        assert session is not old_session
+        assert vars(session).get("_policy") is policy
+        assert vars(session).get("_before_request") is before_request
+    finally:
+        old_session.close()
+        bound = vars(client).get("_session")
+        if bound is not None and bound is not old_session:
+            bound.close()
