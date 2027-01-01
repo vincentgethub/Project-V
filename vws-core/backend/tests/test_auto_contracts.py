@@ -2343,3 +2343,126 @@ def test_B107_configure_execution_client_binds_policy_and_before_request(
         bound = vars(client).get("_session")
         if bound is not None and bound is not old_session:
             bound.close()
+
+
+def _b108_cancel_records(
+    h: Harness, root_ids: tuple[Any, Any], stop_ids: tuple[Any, Any]
+) -> dict[Any, dict[str, Any]]:
+    records: dict[Any, dict[str, Any]] = {}
+    for root_id, stop_id, side, kind in zip(
+        root_ids, stop_ids, ("buy", "sell"), ("oto", "oco"), strict=True
+    ):
+        stop = {
+            "id": str(stop_id),
+            "client_order_id": "paper-stop-" + str(stop_id),
+            "symbol": "NVDA",
+            "side": "sell",
+            "type": "stop",
+            "order_class": "simple",
+            "qty": "1",
+            "filled_qty": "0",
+            "status": "canceled",
+            "time_in_force": "gtc",
+            "stop_price": "90.00",
+            "submitted_at": h.clock.now().isoformat(),
+            "legs": None,
+        }
+        records[stop_id] = stop
+        records[root_id] = {
+            **stop,
+            "id": str(root_id),
+            "client_order_id": "paper-root-" + str(root_id),
+            "side": side,
+            "type": "limit",
+            "order_class": kind,
+            "limit_price": "100.00",
+            "stop_price": None,
+            "legs": [dict(stop)],
+        }
+    return records
+
+
+class _B108PaperReader:
+    async def run(self, operation: Any) -> Any:
+        return operation()
+
+
+class _B108PaperBroker:
+    _base_url = "https://paper-api.alpaca.markets"
+
+    def __init__(self, account: dict[str, Any], records: dict[Any, dict[str, Any]]) -> None:
+        self.account = account
+        self.records = records
+
+    def get_account(self) -> dict[str, Any]:
+        return self.account
+
+    def get_order_by_id(self, identity: Any, filter: object = None) -> object:
+        return self.records[identity]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+async def test_B108_paper_cancel_inspection_accepts_a_filled_oto_root(harness: Harness) -> None:
+    from uuid import UUID
+
+    from backend.execution.alpaca_executor import inspect_paper_cancel_semantics
+
+    h = harness
+    root_ids = (UUID(int=710), UUID(int=720))
+    stop_ids = (UUID(int=711), UUID(int=721))
+    records = _b108_cancel_records(h, root_ids, stop_ids)
+    records[root_ids[0]]["status"] = "filled"
+    records[root_ids[0]]["filled_qty"] = "1"
+    broker = _B108PaperBroker(FakeTradingClient(h).get_account(), records)
+    result: tuple[Any, Any] | None = None
+    error: Exception | None = None
+    try:
+        result = await inspect_paper_cancel_semantics(
+            h.settings, _B108PaperReader(), broker, *root_ids
+        )
+    except Exception as caught:
+        error = caught
+    assert error is None, f"raised {type(error).__name__}: {error}"
+    assert result is not None
+    oto, oco = result
+    assert (oto.order_id, oco.order_id) == root_ids
+    assert oto.status == "filled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    "case,message",
+    [
+        ("leg_type", "EX-06: root must expose its one actual stop leg"),
+        ("oto_side", "EX-06: OTO stop and OCO siblings not proved canceled"),
+        ("oco_side", "EX-06: OTO stop and OCO siblings not proved canceled"),
+    ],
+)
+async def test_B108_paper_cancel_inspection_refuses_each_single_mismatch(
+    harness: Harness, case: str, message: str
+) -> None:
+    from uuid import UUID
+
+    from backend.execution.alpaca_executor import inspect_paper_cancel_semantics
+
+    h = harness
+    root_ids = (UUID(int=710), UUID(int=720))
+    stop_ids = (UUID(int=711), UUID(int=721))
+    records = _b108_cancel_records(h, root_ids, stop_ids)
+    if case == "leg_type":
+        records[root_ids[0]]["legs"][0]["type"] = "limit"
+        records[root_ids[0]]["legs"][0]["limit_price"] = "100.00"
+    elif case == "oto_side":
+        records[root_ids[0]]["side"] = "sell"
+    else:
+        records[root_ids[1]]["side"] = "buy"
+    broker = _B108PaperBroker(FakeTradingClient(h).get_account(), records)
+    error: Exception | None = None
+    try:
+        await inspect_paper_cancel_semantics(h.settings, _B108PaperReader(), broker, *root_ids)
+    except Exception as caught:
+        error = caught
+    assert type(error) is DataIntegrityError, f"raised {type(error).__name__}: {error}"
+    assert str(error) == message
