@@ -1004,3 +1004,68 @@ def test_B108_period_returns_the_latest_filed_matching_fact() -> None:
         error = caught
     assert error is None, f"raised {type(error).__name__}: {error}"
     assert result == later
+
+
+def _b108_debt_facts(**values: int) -> dict[str, tuple[fa.Fact, ...]]:
+    end = date(2026, 6, 30)
+    filed = date(2026, 7, 20)
+    facts: dict[str, tuple[fa.Fact, ...]] = {tag: () for names in fa.TAGS.values() for tag in names}
+    for tag, value in values.items():
+        facts[tag] = (fa.Fact(tag, None, end, filed, Decimal(value)),)
+    return facts
+
+
+@pytest.mark.parametrize(
+    "values,expected",
+    [
+        (
+            {"LongTermDebt": 200, "ShortTermBorrowings": 0, "CommercialPaper": 20},
+            (Decimal(220), ("LongTermDebt", "ShortTermBorrowings", "CommercialPaper")),
+        ),
+        (
+            {
+                "LongTermDebt": 200,
+                "LongTermDebtCurrent": 0,
+                "ShortTermBorrowings": 1,
+            },
+            (
+                Decimal(201),
+                ("LongTermDebt", "ShortTermBorrowings", "LongTermDebtCurrent"),
+            ),
+        ),
+        (
+            {
+                "LongTermDebt": 200,
+                "LongTermDebtCurrent": 30,
+                "ShortTermBorrowings": 30,
+            },
+            (
+                Decimal(200),
+                ("LongTermDebt", "ShortTermBorrowings", "LongTermDebtCurrent"),
+            ),
+        ),
+        (
+            {
+                "LongTermDebt": 200,
+                "LongTermDebtCurrent": 10,
+                "ShortTermBorrowings": 30,
+                "CommercialPaper": 30,
+            },
+            (
+                Decimal(220),
+                ("LongTermDebt", "ShortTermBorrowings", "CommercialPaper", "LongTermDebtCurrent"),
+            ),
+        ),
+    ],
+)
+def test_B108_debt_counts_each_separate_short_term_component(
+    values: dict[str, int], expected: tuple[Decimal, tuple[str, ...]]
+) -> None:
+    result: tuple[Decimal | None, tuple[str, ...]] | None = None
+    error: Exception | None = None
+    try:
+        result = fa._debt(_b108_debt_facts(**values), date(2026, 6, 30))
+    except Exception as caught:
+        error = caught
+    assert error is None, f"raised {type(error).__name__}: {error}"
+    assert result == expected
