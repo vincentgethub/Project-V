@@ -988,3 +988,19 @@ def test_B107_capital_is_unavailable_when_the_cash_balance_is_missing() -> None:
         error = caught
     assert error is None, f"raised {type(error).__name__}: {error}"
     assert result == (None, ("StockholdersEquity", "LongTermDebt"))
+
+
+def test_B108_period_returns_the_latest_filed_matching_fact() -> None:
+    start = date(2026, 1, 1)
+    end = date(2026, 6, 30)
+    earlier = fa.Fact("Revenues", start, end, date(2026, 7, 20), Decimal(100))
+    later = fa.Fact("Revenues", start, end, date(2026, 8, 15), Decimal(120))
+    facts: dict[str, tuple[fa.Fact, ...]] = {"Revenues": (earlier, later)}
+    result: fa.Fact | None = None
+    error: Exception | None = None
+    try:
+        result = fa._period(facts, ("Revenues",), start, end)
+    except Exception as caught:
+        error = caught
+    assert error is None, f"raised {type(error).__name__}: {error}"
+    assert result == later
