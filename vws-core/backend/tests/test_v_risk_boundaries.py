@@ -974,3 +974,26 @@ def test_B98_portfolio_assess_returns_breadth_strength_and_configured_minimum() 
     assert result.relative_strength.multiplier == D(0)
     assert result.factors.relative_strength == D(0)
     assert result.factors.minimum == D("0.6")
+
+
+@pytest.mark.parametrize("score", [Decimal(0), Decimal("0.5")])
+def test_B108_confidence_multiplier_accepts_scores_from_zero(score: Decimal) -> None:
+    result: Decimal | None = None
+    error: Exception | None = None
+    try:
+        result = confidence_multiplier(score, SizingConfig())
+    except Exception as caught:
+        error = caught
+    assert error is None, f"raised {type(error).__name__}: {error}"
+    assert result == Decimal(1)
+
+
+def test_B108_confidence_multiplier_reports_the_exact_invalid_score_message() -> None:
+    error: Exception | None = None
+    try:
+        confidence_multiplier(Decimal(-1), SizingConfig())
+    except Exception as caught:
+        error = caught
+    assert type(error) is DataIntegrityError, f"raised {type(error).__name__}: {error}"
+    assert str(error) == "SZ-01: invalid score"
+    assert error.args == ("SZ-01: invalid score",)
