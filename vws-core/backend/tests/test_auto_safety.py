@@ -6785,3 +6785,30 @@ async def test_B106_panic_joins_two_unresolved_orders_with_a_comma(
         harness.state.ledger.verify_chain()
     finally:
         await built.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", [AUTO], indirect=True)
+@pytest.mark.parametrize(
+    "findings",
+    [
+        ("missing drill",) * 50,
+        ("x",),
+        ("x" * 500,),
+    ],
+)
+async def test_B108_readiness_accepts_each_exact_evidence_boundary(
+    harness: Harness, findings: tuple[str, ...]
+) -> None:
+    client = FakeTradingClient(harness)
+    built = executor(harness, client)
+    built.stop_raise_readiness = lambda: findings
+    error: Exception | None = None
+    try:
+        built._assert_live_raises()
+    except Exception as caught:
+        error = caught
+    assert type(error) is ExecutionDisabledError, f"raised {type(error).__name__}: {error}"
+    assert str(error) == "EX-06: live stop raises locked: " + "; ".join(findings)
+    assert client.posts == [] and client.lookups == []
+    await built.close()
